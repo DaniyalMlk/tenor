@@ -24,6 +24,7 @@ from datetime import date
 
 import pytest
 
+from tenor import hullwhite
 from tenor.curve import DiscountCurve, Interpolation
 from tenor.daycount import Basis, year_fraction
 from tenor.hullwhite import (
@@ -495,6 +496,35 @@ class TestSwaption:
         assert trade.gap == 0.0
         assert trade.price > 0.0
         assert not trade.option.is_monotone
+
+    @pytest.mark.parametrize("strike", (0.02, 0.038, 0.06))
+    @pytest.mark.parametrize("payoff", list(Payoff))
+    def test_a_mid_curve_price_does_not_move_with_the_mesh(
+        self,
+        curve: DiscountCurve,
+        monkeypatch: pytest.MonkeyPatch,
+        strike: float,
+        payoff: Payoff,
+    ) -> None:
+        """Quadrupling the panels leaves the price where it was.
+
+        A rule that straddles the payoff's kink converges slowly and not
+        monotonically, so this is what fails when the crossing is not a panel
+        edge.
+        """
+        option = Swaption(
+            expiry=at(2.0),
+            effective=at(5.0),
+            maturity=at(15.0),
+            strike=strike,
+            payoff=payoff,
+            frequency=Frequency.SEMI_ANNUAL,
+            basis=Basis.THIRTY_360_BOND,
+        )
+        shipped = swaption_price(curve, MODEL, option, REFERENCE, BASIS).price
+        monkeypatch.setattr(hullwhite, "_PANELS", 4 * hullwhite._PANELS)
+        finer = swaption_price(curve, MODEL, option, REFERENCE, BASIS).price
+        assert shipped == pytest.approx(finer, rel=1e-12, abs=1e-20)
 
     def test_refuses_an_expired_swaption(self, curve: DiscountCurve) -> None:
         with pytest.raises(BadModel, match="before the valuation date"):

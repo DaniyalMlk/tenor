@@ -708,6 +708,14 @@ def _by_quadrature(
     relative. A Gauss rule converges that slowly on a kink, and an option
     payoff is nothing but a kink. Splitting the range at the kink and using a
     composite rule on each side turns five digits into fifteen.
+
+    **A bond with a negative flow has a kink too.** A mid-curve swaption's bond
+    pays the notional away at the swap's start, so it is not monotone and has
+    no Jamshidian boundary, and this rule used to integrate straight across
+    its crossing: 2.2e-03 relative out on a deep out-of-the-money mid-curve
+    payer, and still moving when the mesh was quadrupled. The bond is a sum of
+    exponentials in the short rate, so :func:`_crossing` bounds its crossings
+    by counting sign changes, and where there is one it is an edge here too.
     """
     measure = forward_measure(
         curve, model, option.expiry, (option.flows[-1].time - option.expiry,)
@@ -720,11 +728,25 @@ def _by_quadrature(
     low = measure.mean - _QUADRATURE_WIDTH * deviation
     high = measure.mean + _QUADRATURE_WIDTH * deviation
     edges = [low + (high - low) * index / _PANELS for index in range(_PANELS + 1)]
+    boundary: float | None = None
     if option.is_monotone:
         boundary = _exercise_boundary(curve, model, option, measure.mean)
-        if low < boundary < high:
-            edges.append(boundary)
-            edges.sort()
+    else:
+        crossing = _crossing(
+            [
+                flow.amount * math.exp(model.log_a(curve, option.expiry, flow.time))
+                for flow in option.flows
+            ],
+            [model.b(flow.time - option.expiry) for flow in option.flows],
+            option.strike,
+            measure.mean,
+            deviation,
+        )
+        if crossing is not None:
+            boundary = crossing.edge
+    if boundary is not None and low < boundary < high:
+        edges.append(boundary)
+        edges.sort()
     sign = -1.0 if option.payoff is Payoff.PAYER else 1.0
     scale = 1.0 / (deviation * math.sqrt(2.0 * math.pi))
     total = 0.0
