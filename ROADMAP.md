@@ -1959,3 +1959,44 @@ module that wrote it. Matching alias names instead, as the first version of
 this probe did, reports `CurveFit`'s `weighting` field: that field is written
 with `parametric`'s enum, which the root binds, and a name match cannot tell it
 from `risk`'s alias.
+
+## Phase 39 — A swaption under two factors
+
+`g2` priced caplets, caps and zero-coupon bond options, and the known-gaps list
+said so: the one European swaption pricer was Hull-White's. That left the
+two-factor model without the instrument that identifies its driver
+correlation, which phase 17's identification table had shown a cap cannot do.
+
+- [x] `g2_swaption` and `G2Swaption`: one factor in closed form given the
+      other, integrated over the other, beside a plane integral of the payoff
+      itself; `price` prefers the first and `gap` reports the difference
+- [x] `forward_factor_means`, the two means under the expiry-forward measure,
+      checked by repricing every bond on the curve as a lognormal moment
+- [x] The swaption's bond built by one model-free function that Hull-White's
+      `swaption_price` now calls too, so the two models read the same dates
+- [x] The exercise boundary located by Descartes' rule of signs for sums of
+      exponentials, so a mid-curve swap's negative notional flow still has one
+      crossing and both routes price it; more than one sign change is refused
+      as unknown rather than guessed
+- [x] With equal speeds, prices equal Hull-White's to 1e-12 (measured 3e-15);
+      with either volatility at zero, Hull-White in the factor that is left,
+      which is the only case that conditions on the other factor
+- [x] A one-flow bond equals `bond_option`'s closed form and a payer less a
+      receiver is the forward swap, spot and mid-curve, to 1e-14
+- [x] Seven calibrations holding one cap to rounding put a swaption on the same
+      dates anywhere from 0.00833 to 0.01967
+- [x] The known-gaps line for G2++ swaptions removed with its predicate
+- [x] Six breaks caught, each confirmed applied, and the tree restored
+      byte-identical
+
+### The kink nobody split
+
+The plane route was written first with Hull-White's rule for a bond with a
+negative flow: no panel edge at the exercise boundary, because a mid-curve
+bond was not known to have just one. Against its own mesh-converged value it
+was 8.8e-05 out, and Hull-White's shipped `swaption_price` on the same
+mid-curve option, which uses that rule, was 2.0e-04 out. Counting the sign
+changes settles how many crossings there can be, and with the crossing as an
+edge the two G2 routes agree on mid-curve options to 3e-14. Hull-White's
+quadrature still integrates across the kink.
+

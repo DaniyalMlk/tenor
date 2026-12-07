@@ -63,9 +63,15 @@ relative** — the same number, to rounding — while the one-year-to-ten-year
 zero-rate correlation moves from **0.0674 to 0.9965**. Seven calibrations a cap
 market cannot distinguish, describing curves that bend in completely different
 ways. That is the quantitative form of the usual advice that caps calibrate
-volatility and swaptions calibrate correlation, and it is why
-:func:`zero_rate_correlation` is part of the public surface rather than a
-diagnostic: it is the one thing here that the instruments here cannot pin down.
+volatility and swaptions calibrate correlation.
+
+**A swaption can see it, because it is an option on a coupon bond**: a sum of
+bonds of several maturities, whose variance carries every cross term the cap's
+single bonds leave out. :func:`g2_swaption` prices one. Holding a one-year to
+ten-year cap at 3.8% fixed to rounding by refitting ``sigma``, as above but
+from ``rho = 0``, the payer swaption into the nine-year swap at the same strike
+goes from 0.00833 at ``rho = -0.9`` to 0.01967 at ``rho = 0.9``, rising
+throughout: more than a factor of two that the cap does not see.
 """
 
 from __future__ import annotations
