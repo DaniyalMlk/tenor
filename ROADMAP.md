@@ -2000,3 +2000,24 @@ changes settles how many crossings there can be, and with the crossing as an
 edge the two G2 routes agree on mid-curve options to 3e-14. Hull-White's
 quadrature still integrates across the kink.
 
+## Phase 40 — The kink in Hull-White's mid-curve integral
+
+Phase 39 found it: Hull-White's quadrature put the exercise boundary on a
+panel edge only for a monotone bond, and a mid-curve swaption's bond pays the
+notional away at the swap's start, so its kink was integrated across. On the
+test curve the 6% mid-curve payer was 2.2e-03 relative out and the 3.8% one
+1.1e-04, and quadrupling the mesh moved both.
+
+- [x] `_crossing` moved from `g2` to `hullwhite`, beside the quadrature that
+      now uses it, so neither module imports the other in a circle
+- [x] Hull-White's quadrature adds the crossing as an edge for any bond with
+      one sign change, monotone or not; spot-start prices still take the
+      Jamshidian boundary and do not move
+- [x] A mid-curve price at the shipped mesh equals its price at four times the
+      mesh to 1e-12, payer and receiver at three strikes; all six failed
+      before the fix
+- [x] G2++ with equal speeds equals Hull-White on mid-curve swaptions to
+      1e-12, a cross-model check that the old rule missed by up to 2e-4
+- [x] No published figure moved: the evidence gate and the worked example
+      price no mid-curve option
+

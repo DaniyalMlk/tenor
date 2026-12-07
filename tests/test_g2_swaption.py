@@ -38,7 +38,6 @@ from tenor.g2 import (
     G2Swaption,
     _by_conditioning,
     _by_plane,
-    _crossing,
     bond_option,
     cap_price,
     factor_moments,
@@ -46,7 +45,14 @@ from tenor.g2 import (
     forward_factor_means,
     g2_swaption,
 )
-from tenor.hullwhite import BadModel, CouponBondOption, Flow, HullWhite, swaption_price
+from tenor.hullwhite import (
+    BadModel,
+    CouponBondOption,
+    Flow,
+    HullWhite,
+    _crossing,
+    swaption_price,
+)
 from tenor.options import Payoff, Swaption
 
 REFERENCE = date(2026, 1, 2)
@@ -148,6 +154,27 @@ class TestCollapsesToHullWhite:
         # more, because a model error here would be orders larger.
         assert got.integral == pytest.approx(expected, rel=1e-12, abs=0.0)
         assert got.quadrature == pytest.approx(expected, rel=1e-12, abs=0.0)
+
+    @pytest.mark.parametrize("twin", TWINS)
+    @pytest.mark.parametrize("strike", STRIKES)
+    @pytest.mark.parametrize("payoff", list(Payoff))
+    def test_equal_speeds_price_a_mid_curve_swaption_as_hull_white(
+        self, curve: DiscountCurve, twin: G2, strike: float, payoff: Payoff
+    ) -> None:
+        """Both models' integrals, both split at the notional's crossing.
+
+        Before Hull-White's quadrature split there, this failed by up to 2e-4:
+        the G2 routes agreed with each other to 3e-14 and Hull-White disagreed
+        with both, which is how the unsplit kink was found.
+        """
+        option = mid_curve(strike, payoff)
+        expected = swaption_price(
+            curve, HullWhite(a=twin.a, sigma=twin.effective_volatility), option, REFERENCE
+        )
+        assert expected.jamshidian is None
+        got = g2_swaption(curve, twin, option, REFERENCE)
+        assert got.price == pytest.approx(expected.price, rel=1e-12, abs=1e-20)
+        assert got.quadrature == pytest.approx(expected.price, rel=1e-12, abs=1e-20)
 
     @pytest.mark.parametrize("strike", (0.02, 0.045))
     def test_no_second_volatility_is_hull_white_in_the_first_factor(

@@ -90,6 +90,7 @@ from .hullwhite import (
     _PANEL_WEIGHTS,
     BadModel,
     CouponBondOption,
+    _crossing,
     _swaption_bond,
 )
 from .options import Payoff, Swaption
@@ -967,81 +968,6 @@ def _intrinsic(curve: DiscountCurve, model: G2, bond: CouponBondOption) -> float
     )
     sign = -1.0 if bond.payoff is Payoff.PAYER else 1.0
     return curve.discount_at(bond.expiry) * max(sign * (value - bond.strike), 0.0)
-
-
-#: Standard deviations at which an edge stands in for "beyond the range": the
-#: normal distribution function is exactly 0.0 or 1.0 in double precision
-#: there, so an edge placed at this distance contributes nothing or everything.
-_FAR = 40.0
-
-
-@dataclass(frozen=True, slots=True)
-class _Crossing:
-    """Where the bond crosses the strike in the inner factor, and which way.
-
-    Attributes:
-        edge: The crossing, or a point ``_FAR`` deviations out standing in for
-            one that lies beyond the integration range or does not exist.
-        rising: True when ``bond - strike`` is positive above ``edge``.
-    """
-
-    edge: float
-    rising: bool
-
-
-def _crossing(
-    coefficients: Sequence[float],
-    loads: Sequence[float],
-    strike: float,
-    mean: float,
-    deviation: float,
-) -> _Crossing | None:
-    """The one place ``sum(c_i exp(-l_i w)) - strike`` changes sign, if it has one.
-
-    **Descartes' rule of signs holds for exponential sums**: ordered by their
-    exponents, the coefficients change sign at least as often as the sum has
-    real roots. The strike is a term with exponent zero. A swap starting at the
-    expiry is a negative strike term followed by positive flows, and a
-    mid-curve swap is a negative notional flow at the earliest date followed by
-    positive ones and no strike; each has one change, so each has at most one
-    crossing, and it is found by a bracket rather than assumed. A bond with
-    more than one change is returned as ``None`` so that nothing downstream
-    pretends to know where its exercise region is.
-
-    The sign far above the window is the sign of the smallest-exponent term and
-    the sign far below is that of the largest, so with exactly one change the
-    two ends of a wide enough interval always straddle the root -- which is
-    what decides whether it lies inside the integration window at all.
-    """
-    terms = sorted(
-        [*zip(loads, coefficients, strict=True), *([(0.0, -strike)] if strike else [])]
-    )
-    signs = [amount > 0.0 for _, amount in terms if amount != 0.0]
-    changes = sum(1 for before, after in pairwise(signs) if before != after)
-    if changes > 1:
-        return None
-    rising = signs[0]
-
-    def excess(w: float) -> float:
-        return (
-            sum(c * math.exp(-load * w) for c, load in zip(coefficients, loads, strict=True))
-            - strike
-        )
-
-    below = mean - _FAR * deviation
-    above = mean + _FAR * deviation
-    if changes == 0:
-        # One sign everywhere: an edge below the range makes the whole line
-        # "above the edge", which is where that sign holds.
-        return _Crossing(edge=below, rising=rising)
-    low = mean - _WIDTH * deviation
-    high = mean + _WIDTH * deviation
-    at_low, at_high = excess(low), excess(high)
-    if (at_high > 0.0) == rising and (at_low > 0.0) == rising:
-        return _Crossing(edge=below, rising=rising)
-    if (at_high > 0.0) != rising and (at_low > 0.0) != rising:
-        return _Crossing(edge=above, rising=rising)
-    return _Crossing(edge=brent(excess, low, high).value, rising=rising)
 
 
 def _by_conditioning(curve: DiscountCurve, model: G2, bond: CouponBondOption) -> float | None:
