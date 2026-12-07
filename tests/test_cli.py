@@ -24,6 +24,7 @@ import pytest
 from tenor.assetswap import asset_swap_spread
 from tenor.bond import Bond
 from tenor.bootstrap import bootstrap
+from tenor.calendar import WEEKENDS_ONLY
 from tenor.cli import (
     BadInput,
     main,
@@ -33,10 +34,12 @@ from tenor.cli import (
 )
 from tenor.daycount import Basis
 from tenor.floating import FloatingNote
+from tenor.g2 import G2, g2_swaption
 from tenor.horizon import horizon_return
 from tenor.inflation import LinkedBond
 from tenor.instruments import Deposit, Future, Swap
 from tenor.multicurve import DualSwap, ForecastIndex, IndexForward
+from tenor.options import Payoff, Swaption
 from tenor.schedule import Frequency
 
 REFERENCE = date(2021, 1, 5)
@@ -1940,6 +1943,83 @@ def test_g2_shows_that_the_cap_does_not_pin_the_correlation(
     # And the fast volatility has to move a long way to hold the price.
     volatilities = [row["fast_volatility"] for row in rows]
     assert max(volatilities) / min(volatilities) > 2.0
+
+
+def test_g2_identify_prices_the_swaption_the_cap_cannot_see(
+    long_curves: tuple[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same seven fits, and the column that moves.
+
+    Measured on this curve: the cap at 0.05717 in every row and the co-terminal
+    payer from 0.01853 at rho = -0.9 to 0.02834 at 0.9, rising throughout.
+    """
+    assert main(["--json", *g2_arguments(long_curves), "--identify"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    rows = payload["identification"]
+    assert all(row["reachable"] for row in rows)
+    swaptions = [row["swaption_value"] for row in rows]
+    assert swaptions == sorted(swaptions)
+    assert swaptions[-1] / swaptions[0] > 1.5
+    caps = [row["value"] for row in rows]
+    assert max(caps) / min(caps) - 1.0 < 1e-12
+    # The row at the base correlation is the base model refitted to itself.
+    base = next(row for row in rows if row["driver_correlation"] == 0.0)
+    assert base["swaption_value"] == pytest.approx(
+        payload["swaption"]["value"], rel=1e-12, abs=0.0
+    )
+
+
+def test_g2_prices_the_coterminal_swaption_as_the_library_does(
+    long_curves: tuple[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    ois, _ = long_curves
+    assert main(["--json", *g2_arguments(long_curves)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    reference = date(2026, 1, 15)
+    curve = bootstrap(
+        reference, parse_quotes(Path(ois).read_text(), reference), basis=Basis.ACT_365F
+    ).curve
+    option = Swaption(
+        expiry=date(2027, 1, 15),
+        effective=date(2027, 1, 15),
+        maturity=date(2036, 1, 15),
+        strike=0.035,
+        payoff=Payoff.PAYER,
+        frequency=Frequency.SEMI_ANNUAL,
+        calendar=WEEKENDS_ONLY,
+    )
+    model = G2(a=0.50, sigma=0.011, b=0.05, eta=0.007, rho=0.0)
+    expected = g2_swaption(curve, model, option, reference)
+    swaption = payload["swaption"]
+    assert swaption["priced"] is True
+    assert swaption["payoff"] == "payer"
+    assert swaption["fixed_basis"] == "THIRTY_360_BOND"
+    assert swaption["value"] == pytest.approx(expected.price, rel=1e-12, abs=0.0)
+    assert swaption["plane"] == pytest.approx(expected.quadrature, rel=1e-12, abs=0.0)
+    assert abs(swaption["relative_gap"]) < 1e-12
+
+
+def test_g2_puts_a_receiver_beside_a_floor(
+    long_curves: tuple[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--json", *g2_arguments(long_curves), "--floor"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["instrument"] == "floor"
+    assert payload["swaption"]["payoff"] == "receiver"
+    assert payload["swaption"]["value"] > 0.0
+
+
+def test_g2_still_prices_a_cap_fixing_today_and_says_why_there_is_no_swaption(
+    long_curves: tuple[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    arguments = g2_arguments(long_curves)
+    arguments[arguments.index("--start") + 1] = "2026-01-15"
+    assert main(["--json", *arguments, "--identify"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["value"] > 0.0
+    assert payload["swaption"]["priced"] is False
+    assert "expire today" in payload["swaption"]["reason"]
+    assert all(row.get("swaption_value") is None for row in payload["identification"])
 
 
 def test_g2_reports_an_unreachable_target_rather_than_a_wrong_fit(
