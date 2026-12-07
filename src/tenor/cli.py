@@ -94,6 +94,7 @@ from .g2 import (
     cap_price,
     caplet,
     factor_moments,
+    fit_correlation,
     fit_fast_volatility,
     g2_swaption,
     zero_rate_correlation,
@@ -709,6 +710,38 @@ def run_g2(arguments: argparse.Namespace) -> dict[str, object]:
             "conditional": trade.integral,
             "plane": trade.quadrature,
             "relative_gap": trade.gap,
+        }
+
+    # Calibration rather than illustration: the cap above is the target the
+    # fast volatility is held to, and the premium is what chooses rho.
+    if arguments.premium is not None:
+        if swaption is None:
+            raise BadInput(
+                "--premium fits the correlation to the co-terminal swaption, and a "
+                "cap fixing on the valuation date has none"
+            )
+        fit = fit_correlation(
+            curve,
+            model,
+            dates=times,
+            strike=arguments.strike,
+            cap_target=value,
+            swaption=swaption,
+            premium=arguments.premium,
+            reference=reference,
+            accruals=accruals,
+            floor=arguments.floor,
+            basis=basis,
+        )
+        payload["correlation_fit"] = {
+            "premium": arguments.premium,
+            "driver_correlation": fit.model.rho,
+            "fast_volatility": fit.model.sigma,
+            "cap": fit.cap,
+            "swaption": fit.swaption,
+            "slope": fit.slope,
+            "crossings": fit.crossings,
+            "iterations": fit.root.iterations,
         }
 
     # The identification table. Nothing is being calibrated to market here --
@@ -3629,6 +3662,13 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="refit the fast volatility across rho, holding this cap's price fixed, "
         "and price the co-terminal swaption under each fit",
+    )
+    g2.add_argument(
+        "--premium",
+        type=float,
+        default=None,
+        help="a co-terminal swaption premium: fit rho so that it and this cap both "
+        "reprice, refitting the fast volatility to the cap at every trial rho",
     )
     g2.add_argument(
         "--time-basis",

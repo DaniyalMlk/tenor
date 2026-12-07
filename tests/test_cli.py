@@ -1999,6 +1999,47 @@ def test_g2_prices_the_coterminal_swaption_as_the_library_does(
     assert abs(swaption["relative_gap"]) < 1e-12
 
 
+@pytest.mark.parametrize("time_basis", ["ACT_365F", "ACT_360"])
+def test_g2_premium_recovers_a_correlation_from_its_own_identification_row(
+    long_curves: tuple[str, str], capsys: pytest.CaptureFixture[str], time_basis: str
+) -> None:
+    """The table's swaption at rho = -0.6, handed back as a premium, fits -0.6.
+
+    Run under a second model-time basis too, because the default one is also
+    the fit's own default and dropping it on the way would go unseen.
+    """
+    arguments = [*g2_arguments(long_curves), "--time-basis", time_basis]
+    assert main(["--json", *arguments, "--identify"]) == 0
+    rows = json.loads(capsys.readouterr().out)["identification"]
+    row = next(row for row in rows if row["driver_correlation"] == -0.6)
+    premium = row["swaption_value"]
+    assert main(["--json", *arguments, "--premium", repr(premium)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    fit = payload["correlation_fit"]
+    assert fit["driver_correlation"] == pytest.approx(-0.6, abs=1e-9)
+    assert fit["fast_volatility"] == pytest.approx(row["fast_volatility"], rel=1e-9)
+    assert fit["cap"] == pytest.approx(payload["value"], rel=1e-12, abs=0.0)
+    assert fit["swaption"] == pytest.approx(premium, rel=1e-12, abs=0.0)
+    assert fit["crossings"] == 1
+    assert fit["slope"] > 0.0
+
+
+def test_g2_premium_no_fit_reaches_exits_with_the_range(
+    long_curves: tuple[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([*g2_arguments(long_curves), "--premium", "0.05"]) == 2
+    assert "the reachable fits attain" in capsys.readouterr().err
+
+
+def test_g2_premium_needs_a_swaption_to_fit_to(
+    long_curves: tuple[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    arguments = g2_arguments(long_curves)
+    arguments[arguments.index("--start") + 1] = "2026-01-15"
+    assert main([*arguments, "--premium", "0.02"]) == 2
+    assert "has none" in capsys.readouterr().err
+
+
 def test_g2_puts_a_receiver_beside_a_floor(
     long_curves: tuple[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:
