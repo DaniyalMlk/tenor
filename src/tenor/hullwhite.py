@@ -733,6 +733,32 @@ def swaption_price(
         BadModel: If the expiry is not after the reference date.
     """
     _one_factor(model, "swaption_price")
+    bond = _swaption_bond(option, reference, basis)
+    quadrature = _by_quadrature(curve, model, bond)
+    if not bond.is_monotone:
+        return Trade(option=bond, jamshidian=None, quadrature=quadrature)
+    horizon = bond.flows[-1].time - bond.expiry
+    centre = forward_measure(curve, model, bond.expiry, (horizon,)).mean
+    reference_rate = _exercise_boundary(curve, model, bond, centre)
+    return Trade(
+        option=bond,
+        jamshidian=_by_decomposition(curve, model, bond),
+        quadrature=quadrature,
+        reference_rate=reference_rate,
+    )
+
+
+def _swaption_bond(option: Swaption, reference: date, basis: Basis) -> CouponBondOption:
+    """The coupon bond option a swaption is, read off the swaption's schedule.
+
+    Model-free, which is why it is shared: :func:`tenor.g2.g2_swaption` builds
+    its bond here too, so the two models cannot disagree about a swaption by
+    reading its dates differently.
+
+    Raises:
+        BadModel: If the expiry is not after the reference date, or the swap's
+            last payment does not outlive the expiry.
+    """
     if option.expiry <= reference:
         raise BadModel(
             f"swaption {option.name} expires on {option.expiry.isoformat()}, on or "
@@ -771,19 +797,8 @@ def swaption_price(
     # and the exercise condition is on the swap's whole value, so the strike is
     # zero.
     strike = 1.0 if start <= option.expiry else 0.0
-    bond = CouponBondOption(
+    return CouponBondOption(
         expiry=expiry, flows=tuple(flows), strike=strike, payoff=option.payoff
-    )
-    quadrature = _by_quadrature(curve, model, bond)
-    if not bond.is_monotone:
-        return Trade(option=bond, jamshidian=None, quadrature=quadrature)
-    centre = forward_measure(curve, model, expiry, (flows[-1].time - expiry,)).mean
-    reference_rate = _exercise_boundary(curve, model, bond, centre)
-    return Trade(
-        option=bond,
-        jamshidian=_by_decomposition(curve, model, bond),
-        quadrature=quadrature,
-        reference_rate=reference_rate,
     )
 
 

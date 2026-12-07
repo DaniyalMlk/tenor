@@ -9,7 +9,7 @@ not approximately right, it is answering a different question. This library
 treats every convention as an argument with a name, never a default, and checks
 each one against the published rules rather than against itself.
 
-All thirty-eight phases in `ROADMAP.md` are built. The first seven are the
+All thirty-nine phases in `ROADMAP.md` are built. The first seven are the
 foundation: dates, day counts, holiday calendars and payment schedules;
 discount curves, compounding conventions and three interpolation schemes; a
 bootstrapper over deposits, futures and par swaps; bond analytics — price,
@@ -69,7 +69,7 @@ worked example enforces.
 python examples/worked.py     # all ten sections, non-zero if a figure moves
 ```
 
-Behind them: 2112 tests, run on Python 3.10 through 3.13.
+Behind them: 2216 tests, run on Python 3.10 through 3.13.
 
 ## Installing
 
@@ -1585,6 +1585,39 @@ tenor g2 ois.txt --reference 2026-01-15 --basis ACT_365F \
   --slow-mean-reversion 0.05 --slow-volatility 0.007 --correlation 0.0 --identify
 ```
 
+**A swaption can see it.** It is an option on a coupon bond, a sum of bonds of
+several maturities, so its price carries the cross terms a cap's single bonds
+leave out. `g2_swaption` reads the swap off the option's schedule with the same
+code Hull-White's pricer uses and prices it two ways: one factor in closed form
+given the other, with the exercise boundary located at each conditioning value,
+and the payoff integrated over both factors. Where the swap starts after the
+expiry, the notional paid at its start is a negative flow; Descartes' rule of
+signs for sums of exponentials still allows only one crossing, so both routes
+price mid-curve swaptions too.
+
+```python
+from datetime import date
+from tenor import G2, Basis, Payoff, Swaption, flat_curve, g2_swaption
+
+reference = date(2026, 1, 15)
+curve = flat_curve(reference, date(2050, 1, 15), 0.035, basis=Basis.ACT_365F)
+option = Swaption(
+    expiry=date(2031, 1, 15),
+    effective=date(2031, 1, 15),
+    maturity=date(2041, 1, 15),
+    strike=0.035,
+    payoff=Payoff.PAYER,
+)
+model = G2(a=0.50, sigma=0.011, b=0.05, eta=0.007, rho=-0.90)
+trade = g2_swaption(curve, model, option, reference)
+trade.price   # 0.0278256  per unit of notional
+trade.gap     # -2.2e-16   the two routes, relative
+```
+
+With equal speeds the model is Hull-White at the effective volatility, and the
+tests hold `g2_swaption` to `swaption_price` there to 1e-12 for payers and
+receivers in and out of the money (measured 3e-15).
+
 ## A swap rate paid outside the measure it is a martingale under
 
 Every option above is priced by making the forward swap rate a martingale under
@@ -2402,9 +2435,6 @@ is not repeated here.
   takes a Hull-White model and refuses a `G2`, so the rates at different
   exercise dates are as correlated as a single factor makes them, which is
   more than the second factor of `G2` can allow.
-- **G2++ prices caps and bond options, and no swaption.** `g2` has caplets,
-  caps and zero-coupon bond options; the one European swaption pricer is
-  Hull-White's.
 - **No holiday calendar is bundled.** `WEEKENDS_ONLY` is the only calendar the
   package ships. Real holidays are the caller's to supply through
   `calendar_from`.
@@ -2417,7 +2447,7 @@ is not repeated here.
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 2112 tests
+pytest          # 2216 tests
 mypy --strict
 ruff check .
 ```
