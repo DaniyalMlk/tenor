@@ -35,12 +35,14 @@ from tenor.curve import DiscountCurve, Interpolation
 from tenor.daycount import Basis
 from tenor.g2 import (
     G2,
+    CorrelationFit,
     G2Swaption,
     _by_conditioning,
     _by_plane,
     bond_option,
     cap_price,
     factor_moments,
+    fit_correlation,
     fit_fast_volatility,
     forward_factor_means,
     g2_swaption,
@@ -54,6 +56,7 @@ from tenor.hullwhite import (
     swaption_price,
 )
 from tenor.options import Payoff, Swaption
+from tenor.solve import NoRoot
 
 REFERENCE = date(2026, 1, 2)
 BASIS = Basis.ACT_365F
@@ -422,3 +425,208 @@ class TestRefusals:
         payload = asdict(got)
         payload["option"]["payoff"] = got.option.payoff.value
         assert json.loads(json.dumps(payload, allow_nan=False))["quadrature"] > 0.0
+
+
+# --------------------------------------------------------------------------- #
+# Calibrating the correlation: a cap and a swaption together.
+
+CAP_DATES = [1.0 + 0.5 * index for index in range(19)]
+TRUTHS = {-0.8: 0.020, -0.5: 0.015, 0.6: 0.004}
+
+
+def coterminal() -> Swaption:
+    return Swaption(
+        expiry=at(1.0),
+        effective=at(1.0),
+        maturity=at(10.0),
+        strike=0.038,
+        payoff=Payoff.PAYER,
+    )
+
+
+def quotes(curve: DiscountCurve, truth: G2) -> tuple[float, float]:
+    cap = cap_price(curve, truth, dates=CAP_DATES, strike=0.038)
+    return cap, g2_swaption(curve, truth, coterminal(), REFERENCE).price
+
+
+@pytest.fixture(scope="module")
+def fits(curve: DiscountCurve) -> dict[float, CorrelationFit]:
+    """One fit per known model, shared: each runs about thirty refits."""
+    found = {}
+    for rho, sigma in TRUTHS.items():
+        cap, premium = quotes(curve, G2(a=0.5, sigma=sigma, b=0.05, eta=0.007, rho=rho))
+        found[rho] = fit_correlation(
+            curve,
+            G2(a=0.5, sigma=0.01, b=0.05, eta=0.007),
+            dates=CAP_DATES,
+            strike=0.038,
+            cap_target=cap,
+            swaption=coterminal(),
+            premium=premium,
+            reference=REFERENCE,
+        )
+    return found
+
+
+class TestCalibration:
+    @pytest.mark.parametrize("rho", sorted(TRUTHS))
+    def test_a_known_model_comes_back(
+        self, curve: DiscountCurve, fits: dict[float, CorrelationFit], rho: float
+    ) -> None:
+        """Measured: rho to 1.1e-13 at the worst, sigma to 3.2e-16."""
+        fit = fits[rho]
+        assert fit.model.rho == pytest.approx(rho, abs=1e-10)
+        assert fit.model.sigma == pytest.approx(TRUTHS[rho], abs=1e-12)
+        cap, premium = quotes(curve, G2(a=0.5, sigma=TRUTHS[rho], b=0.05, eta=0.007, rho=rho))
+        assert fit.cap == pytest.approx(cap, rel=1e-12, abs=0.0)
+        assert fit.swaption == pytest.approx(premium, rel=1e-12, abs=0.0)
+        assert fit.crossings == 1
+        assert fit.root.converged
+
+    def test_a_negative_correlation_is_identified_far_better_than_a_positive_one(
+        self, fits: dict[float, CorrelationFit]
+    ) -> None:
+        """Measured: 0.0207 per unit of rho at -0.8, 0.000404 at 0.6."""
+        assert all(fit.slope > 0.0 for fit in fits.values())
+        assert fits[-0.8].slope > fits[-0.5].slope > fits[0.6].slope
+        assert fits[-0.8].slope / fits[0.6].slope > 20.0
+
+    def test_the_slope_is_what_a_premium_error_costs_in_rho(
+        self, curve: DiscountCurve, fits: dict[float, CorrelationFit]
+    ) -> None:
+        """Nudge the premium and refit: rho moves by the nudge over the slope.
+
+        This is what the slope is for, checked by doing it rather than by
+        comparing slopes with one another -- a slope wrong by the same factor
+        everywhere keeps every ordering and every sign.
+        """
+        truth = G2(a=0.5, sigma=0.015, b=0.05, eta=0.007, rho=-0.5)
+        cap, premium = quotes(curve, truth)
+        nudge = 1e-6
+        moved = fit_correlation(
+            curve,
+            G2(a=0.5, sigma=0.01, b=0.05, eta=0.007),
+            dates=CAP_DATES,
+            strike=0.038,
+            cap_target=cap,
+            swaption=coterminal(),
+            premium=premium + nudge,
+            reference=REFERENCE,
+        )
+        shift = moved.model.rho - fits[-0.5].model.rho
+        assert shift * fits[-0.5].slope == pytest.approx(nudge, rel=1e-2)
+
+    def test_every_choice_reaches_the_calculation(self, curve: DiscountCurve) -> None:
+        """A floor, explicit accruals, another day count, a coarser scan.
+
+        The quotes are made with the same choices, so the truth comes back only
+        if each one is passed through rather than dropped for its default. The
+        accruals are deliberately not the date gaps, so passing ``None`` in
+        their place would fit a different floor.
+        """
+        truth = G2(a=0.5, sigma=0.015, b=0.05, eta=0.007, rho=-0.5)
+        accruals = [0.5 * 365.0 / 360.0] * (len(CAP_DATES) - 1)
+        floor = cap_price(
+            curve, truth, dates=CAP_DATES, strike=0.038, accruals=accruals, floor=True
+        )
+        receiver = Swaption(
+            expiry=at(1.0),
+            effective=at(1.0),
+            maturity=at(10.0),
+            strike=0.038,
+            payoff=Payoff.RECEIVER,
+        )
+        premium = g2_swaption(curve, truth, receiver, REFERENCE, Basis.ACT_360).price
+        fit = fit_correlation(
+            curve,
+            G2(a=0.5, sigma=0.01, b=0.05, eta=0.007),
+            dates=CAP_DATES,
+            strike=0.038,
+            cap_target=floor,
+            swaption=receiver,
+            premium=premium,
+            reference=REFERENCE,
+            accruals=accruals,
+            floor=True,
+            basis=Basis.ACT_360,
+            nodes=7,
+        )
+        assert fit.model.rho == pytest.approx(-0.5, abs=1e-10)
+        assert fit.model.sigma == pytest.approx(0.015, abs=1e-12)
+
+    def test_a_premium_on_a_grid_point_is_found_there(self, curve: DiscountCurve) -> None:
+        """The root is exactly a scanned correlation, which a strict sign test misses.
+
+        Built the way the scan builds it, so the premium equals the scanned
+        price to the last bit and neither neighbouring product is negative.
+        """
+        nodes = 13
+        rho = -0.96 + 2.0 * 0.96 * 1 / (nodes - 1)
+        base = G2(a=0.5, sigma=0.015, b=0.05, eta=0.007, rho=-0.5)
+        cap, _ = quotes(curve, base)
+        template = G2(a=0.5, sigma=0.01, b=0.05, eta=0.007, rho=rho)
+        sigma = fit_fast_volatility(curve, template, dates=CAP_DATES, strike=0.038, target=cap)
+        on_grid = G2(a=0.5, sigma=sigma.value, b=0.05, eta=0.007, rho=rho)
+        premium = g2_swaption(curve, on_grid, coterminal(), REFERENCE).price
+        fit = fit_correlation(
+            curve,
+            template,
+            dates=CAP_DATES,
+            strike=0.038,
+            cap_target=cap,
+            swaption=coterminal(),
+            premium=premium,
+            reference=REFERENCE,
+        )
+        assert fit.model.rho == rho
+        assert fit.root.iterations == 0
+        assert fit.crossings == 1
+
+    def test_a_premium_no_fit_reaches_is_refused_with_the_range(
+        self, curve: DiscountCurve
+    ) -> None:
+        cap, _ = quotes(curve, G2(a=0.5, sigma=0.015, b=0.05, eta=0.007, rho=-0.5))
+        with pytest.raises(NoRoot, match="the reachable fits attain"):
+            fit_correlation(
+                curve,
+                MODEL,
+                dates=CAP_DATES,
+                strike=0.038,
+                cap_target=cap,
+                swaption=coterminal(),
+                premium=0.05,
+                reference=REFERENCE,
+            )
+
+    @pytest.mark.parametrize(
+        ("premium", "nodes", "match"),
+        [(0.0, 13, "positive"), (math.nan, 13, "positive"), (0.01, 2, "at least 3")],
+    )
+    def test_nonsense_is_refused_before_any_fitting(
+        self, curve: DiscountCurve, premium: float, nodes: int, match: str
+    ) -> None:
+        with pytest.raises(BadModel, match=match):
+            fit_correlation(
+                curve,
+                MODEL,
+                dates=CAP_DATES,
+                strike=0.038,
+                cap_target=0.04,
+                swaption=coterminal(),
+                premium=premium,
+                reference=REFERENCE,
+                nodes=nodes,
+            )
+
+    def test_a_hull_white_model_is_refused(self, curve: DiscountCurve) -> None:
+        with pytest.raises(BadModel, match="two-factor"):
+            fit_correlation(
+                curve,
+                HullWhite(a=0.1, sigma=0.01),  # type: ignore[arg-type]
+                dates=CAP_DATES,
+                strike=0.038,
+                cap_target=0.04,
+                swaption=coterminal(),
+                premium=0.01,
+                reference=REFERENCE,
+            )

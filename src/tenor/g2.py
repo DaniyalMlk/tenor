@@ -99,12 +99,14 @@ from .solve import NoRoot, Root, brent
 __all__ = [
     "G2",
     "Correlation",
+    "CorrelationFit",
     "FactorMoments",
     "G2Swaption",
     "bond_option",
     "cap_price",
     "caplet",
     "factor_moments",
+    "fit_correlation",
     "fit_fast_volatility",
     "forward_factor_means",
     "g2_swaption",
@@ -1157,4 +1159,177 @@ def g2_swaption(
         option=bond,
         integral=_by_conditioning(curve, model, bond),
         quadrature=_by_plane(curve, model, bond),
+    )
+
+
+# -- calibrating the correlation -----------------------------------------------
+
+#: The driver correlations the scan for a bracket covers. Strictly inside the
+#: open interval the model allows, and far enough from its ends that the
+#: covariance matrix of the drivers is not near singular.
+_RHO_LIMIT = 0.96
+
+#: Half-width of the central difference for the identification slope. The
+#: fitted volatility is solved to 1e-14, so the noise this divides is ~1e-10
+#: of the slope, and the curvature error is below that at this width.
+_SLOPE_STEP = 1e-4
+
+
+@dataclass(frozen=True, slots=True)
+class CorrelationFit:
+    """A two-factor model fitted to a cap and a swaption together.
+
+    Attributes:
+        model: The fit: ``rho`` solved, ``sigma`` refitted to the cap at that
+            ``rho``, and ``a``, ``b``, ``eta`` as given.
+        cap: The cap's price under :attr:`model`.
+        swaption: The swaption's price under :attr:`model`.
+        slope: How much the premium moves per unit of ``rho`` along the set of
+            models that all reprice the cap, at the answer. The measure of how
+            well the premium identifies the correlation there: a small slope
+            means a small premium error is a large ``rho`` error.
+        crossings: How many times the scan saw the premium crossed. One means
+            the answer is unique on the scan's grid; more means the first was
+            taken and others exist.
+        root: The solve for ``rho``.
+    """
+
+    model: G2
+    cap: float
+    swaption: float
+    slope: float
+    crossings: int
+    root: Root
+
+
+def fit_correlation(
+    curve: DiscountCurve,
+    model: G2,
+    *,
+    dates: Sequence[float],
+    strike: float,
+    cap_target: float,
+    swaption: Swaption,
+    premium: float,
+    reference: date,
+    accruals: Sequence[float] | None = None,
+    floor: bool = False,
+    basis: Basis = Basis.ACT_365F,
+    nodes: int = 13,
+) -> CorrelationFit:
+    """Solve for ``rho`` so that a cap and a swaption both reprice.
+
+    Every trial correlation is paired with the fast volatility that reprices
+    the cap there, so the search runs along the set of models the cap cannot
+    tell apart and asks the swaption to choose among them. That set is where
+    the module's own measurement says the cap leaves the freedom, so the
+    division of labour is the one the market practice describes: the cap
+    fixes the volatility, the swaption the correlation.
+
+    **The swaption identifies a negative correlation far better than a
+    positive one.** As ``rho`` rises along the ridge the refitted fast
+    volatility falls towards nothing and the slow factor carries the cap
+    alone, so the swaption's price flattens out: on the test curve the premium
+    moves about 540 times less between 0.8 and 0.96 than between -0.96 and
+    -0.8. :attr:`CorrelationFit.slope` reports this at the answer rather than
+    leaving the caller to find out from a fit that will not hold still.
+
+    The bracket is found by scanning ``nodes`` correlations across
+    ``[-0.96, 0.96]``. A correlation at which the cap cannot be reached is
+    skipped rather than treated as an error, because a cap price is not
+    monotone in ``sigma`` at a negative ``rho`` and some targets are below
+    the cheapest attainable price there; that is a fact about the quote.
+
+    Args:
+        curve: The initial curve.
+        model: The parameters; ``a``, ``b`` and ``eta`` are held, and ``sigma``
+            and ``rho`` are what is fitted.
+        dates: The cap's period boundaries, as for :func:`cap_price`.
+        strike: The cap rate.
+        cap_target: The cap's price.
+        swaption: The swaption.
+        premium: Its price.
+        reference: Valuation date for the swaption.
+        accruals: The cap's year fractions, as for :func:`cap_price`.
+        floor: The target is a floor's price rather than a cap's.
+        basis: Day count for the swaption's times.
+        nodes: Correlations in the bracket scan, at least 3.
+
+    Returns:
+        A :class:`CorrelationFit`.
+
+    Raises:
+        BadModel: If ``premium`` is not a positive finite number, ``nodes``
+            is below 3, or ``model`` is not a :class:`G2`.
+        NoRoot: If no correlation on the scan reaches the premium. The message
+            carries the range the reachable fits do attain, because a premium
+            outside it is a statement about the pair of quotes.
+    """
+    _two_factor(model, "fit_correlation")
+    if not math.isfinite(premium) or premium <= 0.0:
+        raise BadModel(f"a swaption premium must be positive and finite, got {premium!r}")
+    if nodes < 3:
+        raise BadModel(f"nodes must be at least 3, got {nodes!r}")
+
+    def fitted(rho: float) -> G2:
+        template = G2(a=model.a, sigma=model.sigma, b=model.b, eta=model.eta, rho=rho)
+        sigma = fit_fast_volatility(
+            curve,
+            template,
+            dates=dates,
+            strike=strike,
+            target=cap_target,
+            accruals=accruals,
+            floor=floor,
+        ).value
+        return G2(a=model.a, sigma=sigma, b=model.b, eta=model.eta, rho=rho)
+
+    def price(rho: float) -> float:
+        return g2_swaption(curve, fitted(rho), swaption, reference, basis).price
+
+    grid = [-_RHO_LIMIT + 2.0 * _RHO_LIMIT * index / (nodes - 1) for index in range(nodes)]
+    scanned: list[tuple[float, float]] = []
+    for rho in grid:
+        try:
+            scanned.append((rho, price(rho)))
+        except NoRoot:
+            continue
+    if not scanned:
+        raise NoRoot(
+            f"the cap price {cap_target!r} is not reachable from below at any of "
+            f"{nodes} correlations in [-{_RHO_LIMIT}, {_RHO_LIMIT}], so there is no "
+            "set of fits for the swaption to choose among"
+        )
+    # A grid point that hits the premium exactly is a crossing on its own; a
+    # pairwise scan that only looks for a strict sign change cannot see it.
+    brackets: list[tuple[float, float]] = [
+        (rho, rho) for rho, value in scanned if value == premium
+    ]
+    for (left, low), (right, high) in pairwise(scanned):
+        if (low - premium) * (high - premium) < 0.0:
+            brackets.append((left, right))
+    if not brackets:
+        values = [value for _, value in scanned]
+        raise NoRoot(
+            f"no correlation reaches a premium of {premium!r} while repricing the cap: "
+            f"the reachable fits attain {min(values)!r} to {max(values)!r} across "
+            f"rho in [{scanned[0][0]:.3g}, {scanned[-1][0]:.3g}]"
+        )
+    brackets.sort()
+    left, right = brackets[0]
+    if left == right:
+        root = Root(left, 0.0, 0, (left, right))
+    else:
+        root = brent(lambda rho: price(rho) - premium, left, right, tolerance=1e-12)
+    answer = fitted(root.value)
+    low = max(root.value - _SLOPE_STEP, -_RHO_LIMIT)
+    high = min(root.value + _SLOPE_STEP, _RHO_LIMIT)
+    slope = (price(high) - price(low)) / (high - low)
+    return CorrelationFit(
+        model=answer,
+        cap=cap_price(curve, answer, dates=dates, strike=strike, accruals=accruals, floor=floor),
+        swaption=g2_swaption(curve, answer, swaption, reference, basis).price,
+        slope=slope,
+        crossings=len(brackets),
+        root=root,
     )
