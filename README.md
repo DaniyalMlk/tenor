@@ -9,7 +9,7 @@ not approximately right, it is answering a different question. This library
 treats every convention as an argument with a name, never a default, and checks
 each one against the published rules rather than against itself.
 
-All forty phases in `ROADMAP.md` are built. The first seven are the
+All forty-one phases in `ROADMAP.md` are built. The first seven are the
 foundation: dates, day counts, holiday calendars and payment schedules;
 discount curves, compounding conventions and three interpolation schemes; a
 bootstrapper over deposits, futures and par swaps; bond analytics — price,
@@ -71,7 +71,7 @@ worked example enforces.
 python examples/worked.py     # all eleven sections, non-zero if a figure moves
 ```
 
-Behind them: 2234 tests, run on Python 3.10 through 3.13.
+Behind them: 2245 tests, run on Python 3.10 through 3.13.
 
 ## Installing
 
@@ -1620,6 +1620,14 @@ With equal speeds the model is Hull-White at the effective volatility, and the
 tests hold `g2_swaption` to `swaption_price` there to 1e-12 for payers and
 receivers in and out of the money (measured 3e-15).
 
+`tenor g2` prices the co-terminal swaption beside the cap: exercised at the
+cap's first fixing into the swap over the cap's own dates, at its strike, a
+payer beside a cap and a receiver beside a floor. With `--identify` every row
+of the table carries it under that row's fit, so the column that holds still
+and the column that moves are printed side by side. In the worked example,
+seven fits holding one cap to 1e-12 put the payer anywhere from 0.008325 to
+0.01967.
+
 ## A swap rate paid outside the measure it is a martingale under
 
 Every option above is priced by making the forward swap rate a martingale under
@@ -2449,7 +2457,7 @@ is not repeated here.
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 2234 tests
+pytest          # 2245 tests
 mypy --strict
 ruff check .
 ```

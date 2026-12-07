@@ -2021,3 +2021,22 @@ test curve the 6% mid-curve payer was 2.2e-03 relative out and the 3.8% one
 - [x] No published figure moved: the evidence gate and the worked example
       price no mid-curve option
 
+## Phase 41 — The column that moves
+
+`tenor g2 --identify` printed seven fits that hold one cap to rounding and
+ended by saying that identifying the driver correlation needs an instrument
+the module did not have. Phase 39 built it, and the command did not use it.
+
+- [x] `tenor g2` prices the co-terminal swaption beside the cap, both routes
+      and their gap, checked against `g2_swaption` called directly
+- [x] Every `--identify` row carries that swaption under the row's own fit
+- [x] A payer beside a cap and a receiver beside a floor; a cap fixing on the
+      valuation date still prices and says why there is no swaption
+- [x] Section 11 of the worked example: G2++ at equal speeds against
+      Hull-White over twelve spot-start and mid-curve swaptions, worst
+      3.7e-15, and the seven fits on the humped test curve, cap spread
+      7.1e-15 and the payer from 0.008325 to 0.01967, rising at every step
+- [x] Two evidence rows, two bounded figures, two quoted figures and one
+      exact count added to the gate; eight breaks caught, four of the CLI
+      wiring and four of the gate, two of those as fixture errors
+
