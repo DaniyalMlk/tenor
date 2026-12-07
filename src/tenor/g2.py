@@ -74,21 +74,33 @@ import math
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
+from itertools import pairwise
 
 from .curve import DiscountCurve
-from .hullwhite import BadModel
-from .options import Payoff
+from .daycount import Basis
+from .hullwhite import (
+    _PANEL_NODES,
+    _PANEL_WEIGHTS,
+    BadModel,
+    CouponBondOption,
+    _swaption_bond,
+)
+from .options import Payoff, Swaption
 from .solve import NoRoot, Root, brent
 
 __all__ = [
     "G2",
     "Correlation",
     "FactorMoments",
+    "G2Swaption",
     "bond_option",
     "cap_price",
     "caplet",
     "factor_moments",
     "fit_fast_volatility",
+    "forward_factor_means",
+    "g2_swaption",
     "simulate_factors",
     "zero_rate_correlation",
 ]
@@ -784,4 +796,433 @@ def fit_fast_volatility(
         f"{max(prices)!r}. A cap price is not monotone in sigma at a negative rho, "
         "so a target below the cheapest attainable price is unreachable however the "
         "search is widened."
+    )
+
+
+# -- European swaptions --------------------------------------------------------
+
+#: Standard deviations either side of the mean that the integrals cover. The
+#: Gaussian mass outside ten is below 1e-23, far under anything a price can
+#: carry.
+_WIDTH = 10.0
+
+#: Panels of the composite Gauss-Legendre rule over the conditioning factor.
+_OUTER_PANELS = 24
+
+#: Panels of the plane route's inner rule, before the exercise boundary is
+#: added as one more edge.
+_INNER_PANELS = 16
+
+
+def forward_factor_means(model: G2, expiry: float) -> tuple[float, float]:
+    """``E[x(T)]`` and ``E[y(T)]`` under the measure whose numeraire pays at ``T``.
+
+    Both factors are centred under the risk-neutral measure and are not under
+    this one: taking the bond maturing at ``T`` as numeraire adds to each
+    factor's drift its covariance with that bond's log price, which pulls both
+    means below zero. Each mean has an own term and a cross term, and the cross
+    term is the only place ``rho`` enters; the variances are unchanged by the
+    change of measure, so :func:`factor_moments` still gives them.
+
+    These two numbers are the whole of what makes a swaption priced on this
+    measure consistent with the curve: with them,
+    ``P(0, T) E[P(T, S)] = P(0, S)`` for every ``S``, which the tests assert by
+    integration rather than by algebra.
+
+    Raises:
+        BadModel: If ``expiry`` is negative or not finite.
+    """
+    _two_factor(model, "forward_factor_means")
+    if not math.isfinite(expiry) or expiry < 0.0:
+        raise BadModel(f"an expiry must be a non-negative finite number, got {expiry!r}")
+    a, b, sigma, eta, rho = model.a, model.b, model.sigma, model.eta, model.rho
+
+    def own(speed: float) -> float:
+        # int_0^T e^(-k v) (1 - e^(-k v)) / k dv, times k
+        return -math.expm1(-speed * expiry) / speed + math.expm1(-2.0 * speed * expiry) / (
+            2.0 * speed
+        )
+
+    def cross(speed: float, other: float) -> float:
+        # int_0^T e^(-k v) (1 - e^(-m v)) dv
+        return -math.expm1(-speed * expiry) / speed + math.expm1(
+            -(speed + other) * expiry
+        ) / (speed + other)
+
+    mean_x = -(sigma * sigma / a) * own(a) - (rho * sigma * eta / b) * cross(a, b)
+    mean_y = -(eta * eta / b) * own(b) - (rho * sigma * eta / a) * cross(b, a)
+    return mean_x, mean_y
+
+
+@dataclass(frozen=True, slots=True)
+class G2Swaption:
+    """A swaption as G2++ sees it, and the price both routes give.
+
+    Attributes:
+        option: The coupon bond option the swaption is equivalent to, built by
+            the same code :func:`tenor.hullwhite.swaption_price` uses, so the
+            two models cannot disagree about the dates.
+        integral: The conditional route: closed form in one factor given the
+            other, integrated over the other. ``None`` where the bond has a
+            negative flow, because the closed form needs one exercise boundary
+            per conditioning value and a mid-curve swap does not promise one.
+        quadrature: The two-dimensional integral of the payoff itself.
+    """
+
+    option: CouponBondOption
+    integral: float | None
+    quadrature: float
+
+    @property
+    def price(self) -> float:
+        """The conditional route where it applies, the plane integral otherwise."""
+        return self.quadrature if self.integral is None else self.integral
+
+    @property
+    def gap(self) -> float:
+        """Relative disagreement between the two routes, or 0.0 with only one."""
+        if self.integral is None or self.quadrature == 0.0:
+            return 0.0
+        return self.integral / self.quadrature - 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class _Layout:
+    """The bond at expiry as an affine-exponential function of the two factors.
+
+    ``P(T, t_i) = A_i exp(-B_a(t_i - T) x - B_b(t_i - T) y)``, so the bond is
+    ``sum(weights[i] * exp(-outer_loads[i] u - inner_loads[i] w))`` once the
+    factors are relabelled: the *inner* one is integrated in closed form or
+    split at the exercise boundary, and must have variance; the *outer* one is
+    integrated numerically and may have none.
+    """
+
+    discount: float
+    weights: tuple[float, ...]
+    outer_loads: tuple[float, ...]
+    inner_loads: tuple[float, ...]
+    outer_mean: float
+    outer_deviation: float
+    inner_mean: float
+    slope: float
+    inner_deviation: float
+
+
+def _layout(curve: DiscountCurve, model: G2, bond: CouponBondOption) -> _Layout | None:
+    """Arrange the bond for integration, or ``None`` if nothing is random."""
+    expiry = bond.expiry
+    weights = tuple(
+        flow.amount * model.bond_price(curve, expiry, flow.time, 0.0, 0.0)
+        for flow in bond.flows
+    )
+    fast = tuple(model.b_factor(model.a, flow.time - expiry) for flow in bond.flows)
+    slow = tuple(model.b_factor(model.b, flow.time - expiry) for flow in bond.flows)
+    moments = factor_moments(model, expiry)
+    mean_x, mean_y = forward_factor_means(model, expiry)
+    # The second factor is the inner one whenever it moves at all; otherwise
+    # the roles swap, so a model with eta = 0 still has an inner factor with a
+    # density and a kink that can be split at.
+    if moments.variance_y > 0.0:
+        outer = (mean_x, moments.variance_x, fast)
+        inner = (mean_y, moments.variance_y, slow)
+    elif moments.variance_x > 0.0:
+        outer = (mean_y, moments.variance_y, slow)
+        inner = (mean_x, moments.variance_x, fast)
+    else:
+        return None
+    outer_mean, outer_variance, outer_loads = outer
+    inner_mean, inner_variance, inner_loads = inner
+    if outer_variance > 0.0:
+        slope = moments.covariance / outer_variance
+        conditional = inner_variance - moments.covariance * slope
+    else:
+        slope = 0.0
+        conditional = inner_variance
+    return _Layout(
+        discount=curve.discount_at(expiry),
+        weights=weights,
+        outer_loads=outer_loads,
+        inner_loads=inner_loads,
+        outer_mean=outer_mean,
+        outer_deviation=math.sqrt(outer_variance),
+        inner_mean=inner_mean,
+        slope=slope,
+        # Positive as algebra -- |Corr(x(T), y(T))| < |rho| < 1 -- and guarded
+        # only against the last-place residue of the subtraction.
+        inner_deviation=math.sqrt(max(conditional, 0.0)),
+    )
+
+
+def _intrinsic(curve: DiscountCurve, model: G2, bond: CouponBondOption) -> float:
+    """The option's value when neither factor moves: its discounted intrinsic."""
+    value = sum(
+        flow.amount * model.bond_price(curve, bond.expiry, flow.time, 0.0, 0.0)
+        for flow in bond.flows
+    )
+    sign = -1.0 if bond.payoff is Payoff.PAYER else 1.0
+    return curve.discount_at(bond.expiry) * max(sign * (value - bond.strike), 0.0)
+
+
+#: Standard deviations at which an edge stands in for "beyond the range": the
+#: normal distribution function is exactly 0.0 or 1.0 in double precision
+#: there, so an edge placed at this distance contributes nothing or everything.
+_FAR = 40.0
+
+
+@dataclass(frozen=True, slots=True)
+class _Crossing:
+    """Where the bond crosses the strike in the inner factor, and which way.
+
+    Attributes:
+        edge: The crossing, or a point ``_FAR`` deviations out standing in for
+            one that lies beyond the integration range or does not exist.
+        rising: True when ``bond - strike`` is positive above ``edge``.
+    """
+
+    edge: float
+    rising: bool
+
+
+def _crossing(
+    coefficients: Sequence[float],
+    loads: Sequence[float],
+    strike: float,
+    mean: float,
+    deviation: float,
+) -> _Crossing | None:
+    """The one place ``sum(c_i exp(-l_i w)) - strike`` changes sign, if it has one.
+
+    **Descartes' rule of signs holds for exponential sums**: ordered by their
+    exponents, the coefficients change sign at least as often as the sum has
+    real roots. The strike is a term with exponent zero. A swap starting at the
+    expiry is a negative strike term followed by positive flows, and a
+    mid-curve swap is a negative notional flow at the earliest date followed by
+    positive ones and no strike; each has one change, so each has at most one
+    crossing, and it is found by a bracket rather than assumed. A bond with
+    more than one change is returned as ``None`` so that nothing downstream
+    pretends to know where its exercise region is.
+
+    The sign far above the window is the sign of the smallest-exponent term and
+    the sign far below is that of the largest, so with exactly one change the
+    two ends of a wide enough interval always straddle the root -- which is
+    what decides whether it lies inside the integration window at all.
+    """
+    terms = sorted(
+        [*zip(loads, coefficients, strict=True), *([(0.0, -strike)] if strike else [])]
+    )
+    signs = [amount > 0.0 for _, amount in terms if amount != 0.0]
+    changes = sum(1 for before, after in pairwise(signs) if before != after)
+    if changes > 1:
+        return None
+    rising = signs[0]
+
+    def excess(w: float) -> float:
+        return (
+            sum(c * math.exp(-load * w) for c, load in zip(coefficients, loads, strict=True))
+            - strike
+        )
+
+    below = mean - _FAR * deviation
+    above = mean + _FAR * deviation
+    if changes == 0:
+        # One sign everywhere: an edge below the range makes the whole line
+        # "above the edge", which is where that sign holds.
+        return _Crossing(edge=below, rising=rising)
+    low = mean - _WIDTH * deviation
+    high = mean + _WIDTH * deviation
+    at_low, at_high = excess(low), excess(high)
+    if (at_high > 0.0) == rising and (at_low > 0.0) == rising:
+        return _Crossing(edge=below, rising=rising)
+    if (at_high > 0.0) != rising and (at_low > 0.0) != rising:
+        return _Crossing(edge=above, rising=rising)
+    return _Crossing(edge=brent(excess, low, high).value, rising=rising)
+
+
+def _by_conditioning(curve: DiscountCurve, model: G2, bond: CouponBondOption) -> float | None:
+    """Closed form in the inner factor given the outer, integrated over the outer.
+
+    Given the outer factor at ``u``, the inner one is Gaussian with mean
+    ``m(u)`` and deviation ``s``, and the bond is a sum of exponentials in it,
+    which crosses the strike at most once for a swaption (see
+    :func:`_crossing`). The exercise region is then a half-line, each term's
+    truncated exponential moment is a normal distribution function, and what
+    is left is one integral over ``u`` of a conditional expectation -- smooth,
+    because the payoff's kink has been integrated away exactly, so a Gauss rule
+    converges on it.
+
+    ``None`` where some conditioning value admits more than one crossing.
+    """
+    layout = _layout(curve, model, bond)
+    if layout is None:
+        return _intrinsic(curve, model, bond)
+    deviation = layout.inner_deviation
+    if deviation == 0.0:
+        return None
+    strike = bond.strike
+    call = bond.payoff is Payoff.RECEIVER
+    loads = layout.inner_loads
+    shifts = [load * deviation * deviation for load in loads]
+
+    def conditional(outer: float) -> float | None:
+        mean = layout.inner_mean + layout.slope * (outer - layout.outer_mean)
+        coefficients = [
+            weight * math.exp(-load * outer)
+            for weight, load in zip(layout.weights, layout.outer_loads, strict=True)
+        ]
+        crossing = _crossing(coefficients, loads, strike, mean, deviation)
+        if crossing is None:
+            return None
+        edge = crossing.edge
+        # The call is exercised where bond - strike is positive, the put where
+        # it is negative; either way the region is one side of the edge.
+        upper = crossing.rising == call
+        total = 0.0
+        for coefficient, load, shift in zip(coefficients, loads, shifts, strict=True):
+            moment = coefficient * math.exp(-load * mean + 0.5 * load * shift)
+            if upper:
+                total += moment * _norm_cdf((mean - shift - edge) / deviation)
+            else:
+                total += moment * _norm_cdf((edge - mean + shift) / deviation)
+        mass = _norm_cdf((mean - edge) / deviation if upper else (edge - mean) / deviation)
+        expected = total - strike * mass
+        return expected if call else -expected
+
+    spread = layout.outer_deviation
+    if spread == 0.0:
+        single = conditional(layout.outer_mean)
+        return None if single is None else layout.discount * single
+    total = 0.0
+    for left, right in pairwise(
+        -_WIDTH + 2.0 * _WIDTH * index / _OUTER_PANELS for index in range(_OUTER_PANELS + 1)
+    ):
+        half, middle = 0.5 * (right - left), 0.5 * (right + left)
+        for node, weight in zip(_PANEL_NODES, _PANEL_WEIGHTS, strict=True):
+            standard = middle + half * node
+            value = conditional(layout.outer_mean + spread * standard)
+            if value is None:
+                return None
+            density = math.exp(-0.5 * standard * standard) / math.sqrt(2.0 * math.pi)
+            total += weight * half * density * value
+    return layout.discount * total
+
+
+def _by_plane(curve: DiscountCurve, model: G2, bond: CouponBondOption) -> float:
+    """The payoff itself, integrated over both factors.
+
+    No closed form anywhere: at each node of the outer rule the bond is
+    evaluated on an inner rule and the payoff taken there, so the only things
+    this shares with :func:`_by_conditioning` are the factor law and the
+    location of the crossing. The crossing is added to the inner rule as a
+    panel edge, because a Gauss rule straddling the kink of a payoff converges
+    slowly: without it a mid-curve price was 8.8e-05 relative from its
+    converged value at this mesh, and refining the mesh closed that only
+    erratically.
+    """
+    layout = _layout(curve, model, bond)
+    if layout is None:
+        return _intrinsic(curve, model, bond)
+    sign = -1.0 if bond.payoff is Payoff.PAYER else 1.0
+    strike = bond.strike
+    deviation = layout.inner_deviation
+    inner_edges = [
+        -_WIDTH + 2.0 * _WIDTH * index / _INNER_PANELS for index in range(_INNER_PANELS + 1)
+    ]
+    root_two_pi = math.sqrt(2.0 * math.pi)
+
+    def inner(outer: float) -> float:
+        mean = layout.inner_mean + layout.slope * (outer - layout.outer_mean)
+        coefficients = [
+            weight * math.exp(-load * outer)
+            for weight, load in zip(layout.weights, layout.outer_loads, strict=True)
+        ]
+        edges = inner_edges
+        if deviation > 0.0:
+            crossing = _crossing(coefficients, layout.inner_loads, strike, mean, deviation)
+            if crossing is not None:
+                kink = (crossing.edge - mean) / deviation
+                if -_WIDTH < kink < _WIDTH:
+                    edges = sorted([*inner_edges, kink])
+        total = 0.0
+        for left, right in pairwise(edges):
+            half, middle = 0.5 * (right - left), 0.5 * (right + left)
+            if half == 0.0:
+                continue
+            for node, weight in zip(_PANEL_NODES, _PANEL_WEIGHTS, strict=True):
+                standard = middle + half * node
+                level = mean + deviation * standard
+                value = sum(
+                    c * math.exp(-load * level)
+                    for c, load in zip(coefficients, layout.inner_loads, strict=True)
+                )
+                payoff = max(sign * (value - strike), 0.0)
+                if payoff:
+                    total += weight * half * payoff * math.exp(-0.5 * standard * standard)
+        return total / root_two_pi
+
+    spread = layout.outer_deviation
+    if spread == 0.0:
+        return layout.discount * inner(layout.outer_mean)
+    total = 0.0
+    for left, right in pairwise(
+        -_WIDTH + 2.0 * _WIDTH * index / _OUTER_PANELS for index in range(_OUTER_PANELS + 1)
+    ):
+        half, middle = 0.5 * (right - left), 0.5 * (right + left)
+        for node, weight in zip(_PANEL_NODES, _PANEL_WEIGHTS, strict=True):
+            standard = middle + half * node
+            density = math.exp(-0.5 * standard * standard) / root_two_pi
+            total += weight * half * density * inner(layout.outer_mean + spread * standard)
+    return layout.discount * total
+
+
+def g2_swaption(
+    curve: DiscountCurve,
+    model: G2,
+    option: Swaption,
+    reference: date,
+    basis: Basis = Basis.ACT_365F,
+) -> G2Swaption:
+    """Price a European swaption under G2++, by both routes where both apply.
+
+    The instrument that a cap is not. A swaption is an option on a *coupon*
+    bond, a weighted sum of bonds of different maturities, so its price depends
+    on how those maturities move together, and that is the one thing the
+    second factor changes. Every cap in this module is blind to ``rho`` once
+    ``sigma`` is refitted; a swaption on the same dates is not.
+
+    The swap is read off the option's own schedule by the same code Hull-White
+    uses, so the frequency, basis, calendar, rolling rule and the treatment of
+    a forward-starting swap are identical in both models. Only the single-curve
+    case is modelled, as there.
+
+    **Two routes.** The conditional route integrates one factor in closed form
+    given the other, solving the exercise boundary at each conditioning value;
+    it needs a bond with positive flows. The plane route integrates the payoff
+    over both factors with no closed form at all, and is the only route for a
+    mid-curve swap, whose notional exchange is a negative flow.
+
+    **With equal speeds this is Hull-White exactly**, at
+    :attr:`G2.effective_volatility`, and the tests hold it to that for payers
+    and receivers in and out of the money -- a check against another module,
+    which is worth more than any check of this one against itself.
+
+    Args:
+        curve: The initial curve, used for discounting and for the drift fit.
+        model: The parameters.
+        option: The swaption.
+        reference: Valuation date. Times are measured from here.
+        basis: Day count for converting dates to times.
+
+    Returns:
+        A :class:`G2Swaption` carrying both prices.
+
+    Raises:
+        BadModel: If ``model`` is not a :class:`G2`, the expiry is not after the
+            reference date, or the swap's last payment does not outlive it.
+    """
+    _two_factor(model, "g2_swaption")
+    bond = _swaption_bond(option, reference, basis)
+    return G2Swaption(
+        option=bond,
+        integral=_by_conditioning(curve, model, bond),
+        quadrature=_by_plane(curve, model, bond),
     )
