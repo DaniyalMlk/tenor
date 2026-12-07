@@ -38,7 +38,6 @@ from tenor.g2 import (
     G2Swaption,
     _by_conditioning,
     _by_plane,
-    _crossing,
     bond_option,
     cap_price,
     factor_moments,
@@ -46,7 +45,14 @@ from tenor.g2 import (
     forward_factor_means,
     g2_swaption,
 )
-from tenor.hullwhite import BadModel, CouponBondOption, Flow, HullWhite, swaption_price
+from tenor.hullwhite import (
+    BadModel,
+    CouponBondOption,
+    Flow,
+    HullWhite,
+    _crossing,
+    swaption_price,
+)
 from tenor.options import Payoff, Swaption
 
 REFERENCE = date(2026, 1, 2)
