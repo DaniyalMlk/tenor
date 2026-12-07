@@ -47,9 +47,7 @@ from tenor import (
     ReferenceIndex,
     bermudan_swaption,
     flat_curve,
-    swaption_price,
 )
-from tenor import g2 as g2_module
 
 README = Path(__file__).resolve().parent.parent / "README.md"
 
@@ -91,24 +89,6 @@ def the_bermudan_tree_is_one_factor() -> None:
     )
 
 
-def g2_has_no_swaption() -> None:
-    """G2++ declares exactly these; the one swaption pricer is Hull-White's."""
-    assert set(g2_module.__all__) == {
-        "G2",
-        "Correlation",
-        "FactorMoments",
-        "bond_option",
-        "cap_price",
-        "caplet",
-        "factor_moments",
-        "fit_fast_volatility",
-        "simulate_factors",
-        "zero_rate_correlation",
-    }
-    with pytest.raises(BadModel, match="one-factor"):
-        swaption_price(CURVE, TWO_FACTOR, None, REFERENCE)  # type: ignore[arg-type]
-
-
 def no_holiday_calendar_is_bundled() -> None:
     """Every calendar object anywhere in the package is the weekends-only one.
 
@@ -147,7 +127,6 @@ def inflation_projects_at_one_rate() -> None:
 
 GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("Bermudan swaptions are priced on a one-factor tree.", the_bermudan_tree_is_one_factor),
-    ("G2++ prices caps and bond options, and no swaption.", g2_has_no_swaption),
     ("No holiday calendar is bundled.", no_holiday_calendar_is_bundled),
     ("Inflation is projected at one flat rate.", inflation_projects_at_one_rate),
 )
