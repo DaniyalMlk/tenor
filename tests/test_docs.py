@@ -91,6 +91,7 @@ WORDS = {
     "thirty-nine": 39,
     "forty": 40,
     "forty-one": 41,
+    "forty-two": 42,
 }
 
 #: The sentence the count is written in, on the front page.
@@ -238,16 +239,17 @@ def test_the_reference_probe_finds_the_references_that_are_there(roadmap: str) -
 
     Both reference tests pass vacuously if the pattern stops matching, and a
     gate that passes because it found nothing to check is worse than no gate.
-    The roadmap has fourteen prose references, two of them in one compound
-    sentence, so fifteen (written in, named) pairs come out.
+    The roadmap has fifteen prose references, two of them in one compound
+    sentence, so sixteen (written in, named) pairs come out.
     """
     found = cross_references(roadmap)
-    assert len(found) == 15, f"expected 15 reference pairs, found {len(found)}: {found}"
+    assert len(found) == 16, f"expected 16 reference pairs, found {len(found)}: {found}"
     assert {(35, 32), (35, 8)} <= set(found), "phase 35's two references are missing"
     assert (37, 36) in found, "phase 37's reference to phase 36 is missing"
     assert (39, 17) in found, "phase 39's reference to phase 17 is missing"
     assert (40, 39) in found, "phase 40's reference to phase 39 is missing"
     assert (41, 39) in found, "phase 41's reference to phase 39 is missing"
+    assert (42, 41) in found, "phase 42's reference to phase 41 is missing"
     assert (17, 16) in found, (
         "the 'Phase 16 is a real model' reference, written in phase 17, is missing"
     )

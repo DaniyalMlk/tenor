@@ -2040,3 +2040,37 @@ the module did not have. Phase 39 built it, and the command did not use it.
       exact count added to the gate; eight breaks caught, four of the CLI
       wiring and four of the gate, two of those as fixture errors
 
+## Phase 42 — The correlation, fitted
+
+The module said caps calibrate volatility and swaptions calibrate
+correlation, and phase 41 printed both columns side by side, but nothing
+solved for `rho`.
+
+- [x] `fit_correlation` and `CorrelationFit`: every trial `rho` paired with
+      the fast volatility that reprices the cap, and `rho` solved so that the
+      swaption reprices too; round trips recover `rho` to 1.1e-13 and `sigma`
+      to 3.2e-16
+- [x] The slope of the premium in `rho` along the cap-fitted ridge, reported
+      at the answer and tested by what it claims: nudge the premium by 1e-6,
+      refit, and `rho` moves by the nudge over the slope to 1%
+- [x] A negative correlation identified far better than a positive one:
+      0.0207 per unit of `rho` at -0.8 against 0.000404 at 0.6
+- [x] The scan counts its crossings, takes a premium that lands exactly on a
+      scanned correlation, skips correlations where the cap cannot be reached,
+      and refuses a premium no fit attains with the range the fits do attain
+- [x] `tenor g2 --premium`: the identification table's swaption at
+      `rho = -0.6`, handed back as a premium, fits -0.6 to 1e-9 under two
+      model-time bases
+- [x] Eight breaks tried and five caught at first. Of the three missed, a
+      one-sided slope is caught by the test below and a dropped model-time
+      basis by a round trip under a second basis; a dropped accrual list is a
+      no-op for every cap the command builds, whose accruals are the gaps
+      between its payment times
+
+### The break that passed for the wrong reason
+
+A slope computed from one side of the answer is half the slope, everywhere.
+The first test compared slopes with one another and checked their sign, and a
+uniform factor of two keeps every ordering and every sign, so it passed. The
+test that replaced it does what the slope is documented to mean.
+

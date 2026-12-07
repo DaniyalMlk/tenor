@@ -9,7 +9,7 @@ not approximately right, it is answering a different question. This library
 treats every convention as an argument with a name, never a default, and checks
 each one against the published rules rather than against itself.
 
-All forty-one phases in `ROADMAP.md` are built. The first seven are the
+All forty-two phases in `ROADMAP.md` are built. The first seven are the
 foundation: dates, day counts, holiday calendars and payment schedules;
 discount curves, compounding conventions and three interpolation schemes; a
 bootstrapper over deposits, futures and par swaps; bond analytics — price,
@@ -71,7 +71,7 @@ worked example enforces.
 python examples/worked.py     # all eleven sections, non-zero if a figure moves
 ```
 
-Behind them: 2245 tests, run on Python 3.10 through 3.13.
+Behind them: 2262 tests, run on Python 3.10 through 3.13.
 
 ## Installing
 
@@ -1628,6 +1628,17 @@ and the column that moves are printed side by side. In the worked example,
 seven fits holding one cap to 1e-12 put the payer anywhere from 0.008325 to
 0.01967.
 
+`fit_correlation` turns that into a calibration: at each trial `rho` it
+refits the fast volatility to the cap, prices the swaption under that fit,
+and solves for the `rho` whose swaption matches a premium. The result carries
+the slope of the premium in `rho` along those fits, because the swaption does
+not identify every correlation equally well. As `rho` rises the refitted fast
+volatility falls away and the swaption's price flattens, so the same premium
+error costs a positive correlation far more than a negative one; the tests
+hold the slope at `rho = -0.8` to more than twenty times the slope at 0.6.
+`tenor g2 --premium` runs the fit on the co-terminal swaption against the
+command's own cap.
+
 ## A swap rate paid outside the measure it is a martingale under
 
 Every option above is priced by making the forward swap rate a martingale under
@@ -2457,7 +2468,7 @@ is not repeated here.
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 2245 tests
+pytest          # 2262 tests
 mypy --strict
 ruff check .
 ```
