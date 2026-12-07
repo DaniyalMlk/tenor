@@ -50,6 +50,8 @@ QUOTED = (
     "0.03238488873",  # the best co-terminal European, in closed form
     "0.2931040237",  # switch share of it at 24 steps a year, the band's floor
     "0.2939542404",  # and at 192, its ceiling
+    "0.008325050",  # co-terminal payer on one cap's fit at rho = -0.9
+    "0.0196664",  # and at rho = 0.9, the same cap to rounding
 )
 
 #: Figures that are floating-point noise and whose digits are therefore not
@@ -72,6 +74,12 @@ BOUNDED = (
     # bound is the claim rather than a concession to the last bits. The
     # README promises 2.2e-3 and the worst of four meshes is 2.1e-3.
     ("one date, tree against closed form, worst mesh", 2.2e-3),
+    # Two models, two modules, the same swaption: G2++ with equal speeds is
+    # Hull-White, so this is a comparison across code that shares nothing but
+    # the swaption's schedule. Measured 3.7e-15 over twelve options.
+    ("G2++ at equal speeds against Hull-White, worst", 1e-12),
+    # Seven refits of one cap; the spread is root-finding residue, 7.1e-15.
+    ("one cap across seven fits, widest relative spread", 1e-12),
 )
 
 #: Rows whose reference is an identity rather than a published figure, so the
@@ -82,6 +90,9 @@ BOUNDED = (
 EXACT = (
     "protection before the mark, running less struck-today",
     "settlement less its own principal and accrued",
+    # A count, not a residue: the swaption has to rise with the correlation
+    # at every one of the seven fits, and one step down is a failure.
+    "fits where the swaption fell as rho rose",
 )
 
 
@@ -169,6 +180,8 @@ ROWS = (
     "A defaultable bond's forward price, against the riskless one at no hazard",
     "A one-date Bermudan on the tree, against the same option in closed form",
     "The switch value as a share of the best co-terminal European",
+    "G2++ at equal speeds, against Hull-White's swaption pricer",
+    "One cap held fixed across seven correlations, priced on a swaption",
 )
 
 
@@ -207,7 +220,7 @@ def test_the_sections_are_numbered_without_a_gap(worked_output: str) -> None:
     # "eight" appears elsewhere in the README, so it could no longer fail.
     words = {
         1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six",
-        7: "seven", 8: "eight", 9: "nine", 10: "ten",
+        7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven",
     }
     expected = f"all {words[len(numbers)]} sections"
     assert expected in README.read_text(), (

@@ -17,8 +17,10 @@ from __future__ import annotations
 import math
 import sys
 from datetime import date
+from itertools import pairwise
 
 from tenor import (
+    G2,
     WEEKENDS_ONLY,
     Accrual,
     Basis,
@@ -27,24 +29,30 @@ from tenor import (
     BondFuture,
     CreditDefaultSwap,
     Deposit,
+    DiscountCurve,
     Exercise,
     Frequency,
     HullWhite,
     Interpolation,
     Lattice,
+    Payoff,
     SurvivalCurve,
     Swap,
+    Swaption,
     asset_swap_spread,
     bermudan_swaption,
     bootstrap,
     buckets_from,
+    cap_price,
     cheapest_to_deliver,
     compare_spreads,
     conversion_factor,
     coterminal_europeans,
     day_count,
     delivery_switch,
+    fit_fast_volatility,
     flat_curve,
+    g2_swaption,
     ho_lee_convexity,
     instrument_risk,
     key_rates,
@@ -56,6 +64,7 @@ from tenor import (
     par_par_spread,
     proceeds_spread,
     shape_duration,
+    swaption_price,
     year_fraction,
 )
 from tenor.credit import risky_bond_price
@@ -831,6 +840,101 @@ for steps in MESHES:
     SHARES.append(priced.switch_value / priced.best_european)
 check("switch share of the best European, lowest mesh", min(SHARES), 0.2931040237, 1e-8)
 check("switch share of the best European, highest mesh", max(SHARES), 0.2939542404, 1e-8)
+
+# -- 11. A swaption under two factors ------------------------------------------
+
+rule("11. A swaption under two factors, and what a cap cannot see")
+
+print(
+    """
+  G2++ prices a European swaption by two routes of its own, and neither is the
+  reference. The reference is the other model: with equal mean reversions the
+  two-factor model IS Hull-White at its effective volatility, so the price
+  has to be the one tenor.hullwhite returns by Jamshidian's decomposition for
+  a swap starting at the expiry, and by its own quadrature for a mid-curve
+  one. Twelve swaptions, the worst relative difference printed.
+
+  Then the point of the exercise. Refitting the fast volatility so that one
+  cap reprices to the same number, seven driver correlations give seven
+  models the cap cannot tell apart. The co-terminal payer swaption on each is
+  the instrument that can, because it is an option on a coupon bond and its
+  variance carries the cross terms a strip of single-bond options leaves out.
+"""
+)
+
+TWIN_REFERENCE = date(2026, 1, 15)
+TWIN_CURVE = flat_curve(TWIN_REFERENCE, date(2050, 1, 15), 0.03, basis=Basis.ACT_365F)
+TWIN = G2(a=0.08, sigma=0.008, b=0.08, eta=0.006, rho=-0.4)
+TWIN_HULL_WHITE = HullWhite(a=0.08, sigma=TWIN.effective_volatility)
+WORST = 0.0
+for effective in (date(2031, 1, 15), date(2033, 1, 17)):
+    for strike in (0.02, 0.03, 0.045):
+        for payoff in (Payoff.PAYER, Payoff.RECEIVER):
+            option = Swaption(
+                expiry=date(2031, 1, 15),
+                effective=effective,
+                maturity=date(2041, 1, 15),
+                strike=strike,
+                payoff=payoff,
+            )
+            two = g2_swaption(TWIN_CURVE, TWIN, option, TWIN_REFERENCE).price
+            one = swaption_price(TWIN_CURVE, TWIN_HULL_WHITE, option, TWIN_REFERENCE).price
+            WORST = max(WORST, abs(two / one - 1.0))
+check("G2++ at equal speeds against Hull-White, worst", WORST, 0.0, 1e-12)
+
+# The humped curve of the two-factor tests, so these figures are the ones the
+# module documents rather than a second set.
+HUMP_REFERENCE = date(2026, 1, 2)
+HUMP = DiscountCurve.from_zeros(
+    HUMP_REFERENCE,
+    [
+        (date.fromordinal(HUMP_REFERENCE.toordinal() + round(years * 365.0)), rate)
+        for years, rate in (
+            (0.08, 0.0310), (0.25, 0.0318), (0.5, 0.0329), (0.75, 0.0338),
+            (1.0, 0.0345), (1.5, 0.0356), (2.0, 0.0364), (3.0, 0.0374),
+            (4.0, 0.0379), (5.0, 0.0381), (7.0, 0.0380), (10.0, 0.0374),
+            (12.0, 0.0369), (15.0, 0.0362), (20.0, 0.0352), (25.0, 0.0345),
+            (30.0, 0.0340),
+        )
+    ],
+    basis=Basis.ACT_365F,
+    interpolation=Interpolation.LOG_LINEAR_DISCOUNT,
+)
+CAP_DATES = [1.0 + 0.5 * index for index in range(19)]
+CAP_TARGET = cap_price(
+    HUMP, G2(a=0.5, sigma=0.011, b=0.05, eta=0.007, rho=0.0), dates=CAP_DATES, strike=0.038
+)
+COTERMINAL = Swaption(
+    expiry=date(2027, 1, 4),
+    effective=date(2027, 1, 4),
+    maturity=date(2036, 1, 4),
+    strike=0.038,
+    payoff=Payoff.PAYER,
+)
+CAPS = []
+SWAPTIONS = []
+for rho in (-0.9, -0.6, -0.3, 0.0, 0.3, 0.6, 0.9):
+    template = G2(a=0.5, sigma=0.011, b=0.05, eta=0.007, rho=rho)
+    sigma = fit_fast_volatility(
+        HUMP, template, dates=CAP_DATES, strike=0.038, target=CAP_TARGET
+    ).value
+    fitted = G2(a=0.5, sigma=sigma, b=0.05, eta=0.007, rho=rho)
+    CAPS.append(cap_price(HUMP, fitted, dates=CAP_DATES, strike=0.038))
+    SWAPTIONS.append(g2_swaption(HUMP, fitted, COTERMINAL, HUMP_REFERENCE).price)
+check(
+    "one cap across seven fits, widest relative spread",
+    max(CAPS) / min(CAPS) - 1.0,
+    0.0,
+    1e-12,
+)
+check("co-terminal payer on that cap's fit, rho = -0.9", SWAPTIONS[0], 0.0083250, 1e-6)
+check("co-terminal payer on that cap's fit, rho = 0.9", SWAPTIONS[-1], 0.0196664, 1e-6)
+check(
+    "fits where the swaption fell as rho rose",
+    float(sum(1 for low, high in pairwise(SWAPTIONS) if high < low)),
+    0.0,
+    0.0,
+)
 
 
 # -- done ---------------------------------------------------------------------

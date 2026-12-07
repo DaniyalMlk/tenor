@@ -52,6 +52,8 @@ moves:
 | A defaultable bond's forward price, against the riskless one at no hazard | inside 1e-13, at the reference date and seven years out |
 | A one-date Bermudan on the tree, against the same option in closed form | inside 2.2e-3 relative, worst of four meshes |
 | The switch value as a share of the best co-terminal European | 29.3 to 29.4% across 24 to 192 steps a year |
+| G2++ at equal speeds, against Hull-White's swaption pricer, spot-start and mid-curve | inside 1e-12 relative, worst of twelve |
+| One cap held fixed across seven correlations, priced on a swaption | cap inside 1e-12; payer swaption 0.008325 to 0.01967, rising |
 
 The two spread rows are the ones worth looking at twice. A spread measured
 against the curve a bond was priced on has to be *zero*, and "a plausibly small
@@ -66,7 +68,7 @@ true where it was measured. The bound is the claim, and it is the bound the
 worked example enforces.
 
 ```bash
-python examples/worked.py     # all ten sections, non-zero if a figure moves
+python examples/worked.py     # all eleven sections, non-zero if a figure moves
 ```
 
 Behind them: 2234 tests, run on Python 3.10 through 3.13.
