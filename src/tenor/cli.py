@@ -95,6 +95,7 @@ from .g2 import (
     caplet,
     factor_moments,
     fit_fast_volatility,
+    g2_swaption,
     zero_rate_correlation,
 )
 from .horizon import horizon_return
@@ -550,7 +551,7 @@ def run_cms(arguments: argparse.Namespace) -> dict[str, object]:
 
 
 def run_g2(arguments: argparse.Namespace) -> dict[str, object]:
-    """A cap under the two-factor model, and the parameter it cannot identify.
+    """A cap under the two-factor model, the parameter it cannot identify, and one that can.
 
     The cap price is the easy half. The half worth printing is the correlation
     table and what follows it: refitting the fast factor's volatility so that
@@ -561,9 +562,16 @@ def run_g2(arguments: argparse.Namespace) -> dict[str, object]:
     almost the whole interval on the right.
 
     A cap is a strip of options on single bonds, so this is structural rather
-    than a numerical accident: no price here depends on the joint law of two
-    maturities. Identifying it needs an instrument whose payoff does, and this
-    module does not have one.
+    than a numerical accident: no cap price depends on the joint law of two
+    maturities. A swaption's does, because it is an option on a coupon bond,
+    so the report prices the co-terminal one -- exercised into the swap that
+    runs over the cap's own dates, at the cap's strike, a payer beside a cap
+    and a receiver beside a floor -- and puts it in each row of the table too.
+    That is the column that moves.
+
+    A cap whose first fixing is the valuation date has no co-terminal swaption
+    to price, since the option would expire today, and the report says so
+    rather than refusing the cap.
     """
     reference = _date(arguments, "reference")
     discounting = build(arguments)
@@ -658,6 +666,51 @@ def run_g2(arguments: argparse.Namespace) -> dict[str, object]:
         "factor_correlation": factor_moments(model, horizon).correlation,
     }
 
+    # The co-terminal swaption: exercised at the cap's first fixing into the
+    # swap over the cap's own dates. Its fixed leg pays on the cap's frequency
+    # and accrues on the Swaption default, 30/360, which is how a fixed leg is
+    # quoted; the floating side needs no basis in a single-curve model.
+    expiry = periods[0].adjusted_start
+    swaption: Swaption | None = None
+    if expiry > reference:
+        swaption = Swaption(
+            expiry=expiry,
+            effective=expiry,
+            maturity=end,
+            strike=arguments.strike,
+            payoff=Payoff.RECEIVER if arguments.floor else Payoff.PAYER,
+            frequency=frequency,
+            calendar=WEEKENDS_ONLY,
+        )
+
+    def swaption_value(fitted: G2) -> float | None:
+        if swaption is None:
+            return None
+        return g2_swaption(curve, fitted, swaption, reference, basis).price
+
+    if swaption is None:
+        payload["swaption"] = {
+            "priced": False,
+            "reason": (
+                f"the cap's first fixing, {expiry.isoformat()}, is not after the "
+                f"valuation date, so a swaption exercised there would expire today"
+            ),
+        }
+    else:
+        trade = g2_swaption(curve, model, swaption, reference, basis)
+        payload["swaption"] = {
+            "priced": True,
+            "expiry": swaption.expiry.isoformat(),
+            "maturity": swaption.maturity.isoformat(),
+            "strike": swaption.strike,
+            "payoff": swaption.payoff.value,
+            "fixed_basis": swaption.basis.name,
+            "value": trade.price,
+            "conditional": trade.integral,
+            "plane": trade.quadrature,
+            "relative_gap": trade.gap,
+        }
+
     # The identification table. Nothing is being calibrated to market here --
     # the point is the opposite, that the cap does not constrain rho at all.
     if arguments.identify:
@@ -707,6 +760,7 @@ def run_g2(arguments: argparse.Namespace) -> dict[str, object]:
                     "zero_rate_correlation": zero_rate_correlation(
                         fitted, horizon, pair[0], pair[1]
                     ).value,
+                    "swaption_value": swaption_value(fitted),
                 }
             )
         payload["identification"] = rows
@@ -3508,7 +3562,8 @@ def parser() -> argparse.ArgumentParser:
 
     g2 = subcommands.add_parser(
         "g2",
-        help="price a cap under two factors, and show what it cannot identify",
+        help="price a cap and a swaption under two factors, and show what the cap "
+        "cannot identify",
         description=(
             "Prices a cap or floor under the two-factor additive Gaussian model, "
             "reports the correlations between zero rates that the second factor "
@@ -3518,7 +3573,9 @@ def parser() -> argparse.ArgumentParser:
             "cap column comes out identical to rounding and the correlation "
             "column spans almost the whole interval, which is the point: a cap "
             "is a strip of options on single bonds and carries no information "
-            "about the joint law of two maturities."
+            "about the joint law of two maturities. The co-terminal swaption, "
+            "an option on a coupon bond over the cap's own dates, is priced "
+            "beside it and in every row, and its column moves."
         ),
     )
     shared(g2)
@@ -3570,7 +3627,8 @@ def parser() -> argparse.ArgumentParser:
     g2.add_argument(
         "--identify",
         action="store_true",
-        help="refit the fast volatility across rho, holding this cap's price fixed",
+        help="refit the fast volatility across rho, holding this cap's price fixed, "
+        "and price the co-terminal swaption under each fit",
     )
     g2.add_argument(
         "--time-basis",
