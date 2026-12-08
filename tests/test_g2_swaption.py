@@ -39,6 +39,7 @@ from tenor.g2 import (
     G2Swaption,
     _by_conditioning,
     _by_plane,
+    _reach_edge,
     bond_option,
     cap_price,
     factor_moments,
@@ -433,6 +434,11 @@ class TestRefusals:
 CAP_DATES = [1.0 + 0.5 * index for index in range(19)]
 TRUTHS = {-0.8: 0.020, -0.5: 0.015, 0.6: 0.004}
 
+#: A cap below the slow factor's own price: it can be reached only up to a
+#: correlation between the scan's nodes at -0.8 and -0.64, and this model's
+#: correlation lies in that last stretch.
+EDGE_TRUTH = G2(a=0.5, sigma=0.012, b=0.05, eta=0.007, rho=-0.7)
+
 
 def coterminal() -> Swaption:
     return Swaption(
@@ -586,7 +592,7 @@ class TestCalibration:
         self, curve: DiscountCurve
     ) -> None:
         cap, _ = quotes(curve, G2(a=0.5, sigma=0.015, b=0.05, eta=0.007, rho=-0.5))
-        with pytest.raises(NoRoot, match="the reachable fits attain"):
+        with pytest.raises(NoRoot, match="they attain") as refused:
             fit_correlation(
                 curve,
                 MODEL,
@@ -597,6 +603,127 @@ class TestCalibration:
                 premium=0.05,
                 reference=REFERENCE,
             )
+
+        # This cap is dearer than the slow factor alone, so every correlation
+        # reaches it with one volatility and there is no lower branch to name.
+        assert "lower branch" not in str(refused.value)
+
+    def test_the_cap_is_out_of_reach_at_part_of_the_scan(self, curve: DiscountCurve) -> None:
+        """The fixture the next tests need: a cap the scan cannot reach everywhere.
+
+        Below the slow factor's own price the cap can only be reached where a
+        negative correlation lets the fast factor cancel some of the slow
+        one's variance, so the reachable correlations end inside the scan.
+        """
+        cap, _ = quotes(curve, EDGE_TRUTH)
+        slow = cap_price(
+            curve, G2(a=0.5, sigma=0.0, b=0.05, eta=0.007), dates=CAP_DATES, strike=0.038
+        )
+        assert cap < slow
+        reach = [
+            fit_fast_volatility(
+                curve,
+                G2(a=0.5, sigma=0.01, b=0.05, eta=0.007, rho=rho),
+                dates=CAP_DATES,
+                strike=0.038,
+                target=cap,
+            )
+            for rho in (-0.96, -0.8)
+        ]
+        assert all(root.converged for root in reach)
+        with pytest.raises(NoRoot):
+            fit_fast_volatility(
+                curve,
+                G2(a=0.5, sigma=0.01, b=0.05, eta=0.007, rho=-0.64),
+                dates=CAP_DATES,
+                strike=0.038,
+                target=cap,
+            )
+
+    def test_a_root_past_the_last_reachable_node_is_found(self, curve: DiscountCurve) -> None:
+        """The truth sits between the node at -0.8 and the edge of reach.
+
+        No scanned node on its far side can bracket it, which is what the
+        scan once refused with "no correlation reaches" while the truth
+        repriced both quotes. The truth is on the upper branch, so it is the
+        answer the function is documented to return. Measured: rho to 4e-15,
+        sigma to 3.5e-16.
+        """
+        cap, premium = quotes(curve, EDGE_TRUTH)
+        fit = fit_correlation(
+            curve,
+            G2(a=0.5, sigma=0.01, b=0.05, eta=0.007),
+            dates=CAP_DATES,
+            strike=0.038,
+            cap_target=cap,
+            swaption=coterminal(),
+            premium=premium,
+            reference=REFERENCE,
+        )
+        assert fit.model.rho == pytest.approx(EDGE_TRUTH.rho, abs=1e-10)
+        assert fit.model.sigma == pytest.approx(EDGE_TRUTH.sigma, abs=1e-12)
+        assert fit.crossings == 1
+        assert fit.slope > 0.0
+
+    def test_the_slope_does_not_step_past_the_edge(self, curve: DiscountCurve) -> None:
+        """An answer closer to the edge than the slope's step still has a slope.
+
+        A centred difference of half-width 1e-4 asks for a fit past the edge,
+        where the cap cannot be reached; the difference is one-sided there
+        instead. The premium is made at a correlation 5e-5 inside the edge.
+        """
+        cap, _ = quotes(curve, EDGE_TRUTH)
+
+        def reached(rho: float) -> float | None:
+            template = G2(a=0.5, sigma=0.01, b=0.05, eta=0.007, rho=rho)
+            try:
+                sigma = fit_fast_volatility(
+                    curve, template, dates=CAP_DATES, strike=0.038, target=cap
+                ).value
+            except NoRoot:
+                return None
+            model = G2(a=0.5, sigma=sigma, b=0.05, eta=0.007, rho=rho)
+            return g2_swaption(curve, model, coterminal(), REFERENCE).price
+
+        edge, _ = _reach_edge(reached, inside=-0.8, outside=-0.64)
+        near = reached(edge - 5e-5)
+        assert near is not None
+        fit = fit_correlation(
+            curve,
+            G2(a=0.5, sigma=0.01, b=0.05, eta=0.007),
+            dates=CAP_DATES,
+            strike=0.038,
+            cap_target=cap,
+            swaption=coterminal(),
+            premium=near,
+            reference=REFERENCE,
+        )
+        assert edge - fit.model.rho < 1e-4
+        assert fit.model.rho == pytest.approx(edge - 5e-5, abs=1e-9)
+        assert math.isfinite(fit.slope)
+        assert fit.slope > 0.0
+
+    def test_a_lower_branch_model_is_refused_and_named(self, curve: DiscountCurve) -> None:
+        """A model below the cap's cheapest volatility reprices both quotes.
+
+        Every refit takes the upper volatility, so this one is not found, and
+        the refusal must not say no correlation reprices both: the truth
+        below does. It says which branch was searched and which was not.
+        """
+        truth = G2(a=0.5, sigma=0.004, b=0.05, eta=0.007, rho=-0.9)
+        cap, premium = quotes(curve, truth)
+        with pytest.raises(NoRoot, match="upper of the volatilities") as refused:
+            fit_correlation(
+                curve,
+                G2(a=0.5, sigma=0.01, b=0.05, eta=0.007),
+                dates=CAP_DATES,
+                strike=0.038,
+                cap_target=cap,
+                swaption=coterminal(),
+                premium=premium,
+                reference=REFERENCE,
+            )
+        assert "lower branch are not searched" in str(refused.value)
 
     @pytest.mark.parametrize(
         ("premium", "nodes", "match"),

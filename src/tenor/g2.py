@@ -78,7 +78,7 @@ from __future__ import annotations
 
 import math
 import random
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from itertools import pairwise
@@ -1174,6 +1174,10 @@ _RHO_LIMIT = 0.96
 #: of the slope, and the curvature error is below that at this width.
 _SLOPE_STEP = 1e-4
 
+#: Halvings when locating the edge of the correlations at which a cap can be
+#: reached. Forty takes a grid interval of 0.16 below 1.5e-13.
+_EDGE_HALVINGS = 40
+
 
 @dataclass(frozen=True, slots=True)
 class CorrelationFit:
@@ -1200,6 +1204,47 @@ class CorrelationFit:
     slope: float
     crossings: int
     root: Root
+
+
+def _reach_edge(
+    reached: Callable[[float], float | None], *, inside: float, outside: float
+) -> tuple[float, float]:
+    """The reachable correlation nearest the edge between ``inside`` and ``outside``.
+
+    Bisects on whether the cap can be reached, and returns the last point at
+    which it could, with the premium there. At the edge the cap target is the
+    cheapest price that correlation attains, so the two volatilities that
+    reach it have met and the premium is continuous up to it.
+    """
+    value = reached(inside)
+    if value is None:
+        raise ValueError(f"the cap must be reachable at rho {inside!r}")
+    for _ in range(_EDGE_HALVINGS):
+        if inside == outside:
+            break
+        middle = 0.5 * (inside + outside)
+        if middle in (inside, outside):
+            break
+        trial = reached(middle)
+        if trial is None:
+            outside = middle
+        else:
+            inside, value = middle, trial
+    return inside, value
+
+
+def _lower_branch_note(
+    cap_target: float, slow: float, runs: list[list[tuple[float, float]]]
+) -> str:
+    """What the refusal did not search, said only where there is something there."""
+    if cap_target >= slow:
+        return ""
+    return (
+        f". The cap is below the slow factor's own price of {slow!r}, so wherever it "
+        "can be reached at a negative rho a smaller fast volatility reprices it too; "
+        "models on that lower branch are not searched, and a premium one of them "
+        "produces is refused here"
+    )
 
 
 def fit_correlation(
@@ -1240,6 +1285,21 @@ def fit_correlation(
     monotone in ``sigma`` at a negative ``rho`` and some targets are below
     the cheapest attainable price there; that is a fact about the quote.
 
+    **Where the reachable correlations end between two nodes, the end is
+    scanned too.** A cap below the slow factor's own price can be reached
+    only up to some correlation, which almost never falls on a node, and a
+    root between the last reachable node and that end has nothing on its far
+    side to bracket it. So the end is located by bisection and added to the
+    scan, and no bracket spans a correlation the cap cannot be reached at.
+    The slope at an answer near the end is taken on one side rather than
+    asking for a fit beyond it.
+
+    **Only the upper branch is searched.** Every refit takes the larger of the
+    volatilities that reprice the cap, as :func:`fit_fast_volatility` does.
+    Below the slow factor's price a smaller one reprices it as well, and a
+    model on that lower branch is not returned; when the cap is in that
+    region the refusal says so rather than claiming no model fits.
+
     Args:
         curve: The initial curve.
         model: The parameters; ``a``, ``b`` and ``eta`` are held, and ``sigma``
@@ -1261,9 +1321,10 @@ def fit_correlation(
     Raises:
         BadModel: If ``premium`` is not a positive finite number, ``nodes``
             is below 3, or ``model`` is not a :class:`G2`.
-        NoRoot: If no correlation on the scan reaches the premium. The message
-            carries the range the reachable fits do attain, because a premium
-            outside it is a statement about the pair of quotes.
+        NoRoot: If no correlation on the scan reaches the premium along the
+            upper branch. The message carries the range those fits do attain,
+            and names the lower branch when the cap is cheap enough to have
+            one.
     """
     _two_factor(model, "fit_correlation")
     if not math.isfinite(premium) or premium <= 0.0:
@@ -1287,43 +1348,80 @@ def fit_correlation(
     def price(rho: float) -> float:
         return g2_swaption(curve, fitted(rho), swaption, reference, basis).price
 
-    grid = [-_RHO_LIMIT + 2.0 * _RHO_LIMIT * index / (nodes - 1) for index in range(nodes)]
-    scanned: list[tuple[float, float]] = []
-    for rho in grid:
+    def reached(rho: float) -> float | None:
         try:
-            scanned.append((rho, price(rho)))
+            return price(rho)
         except NoRoot:
-            continue
-    if not scanned:
+            return None
+
+    grid = [-_RHO_LIMIT + 2.0 * _RHO_LIMIT * index / (nodes - 1) for index in range(nodes)]
+    values = [reached(rho) for rho in grid]
+    if all(value is None for value in values):
         raise NoRoot(
             f"the cap price {cap_target!r} is not reachable from below at any of "
             f"{nodes} correlations in [-{_RHO_LIMIT}, {_RHO_LIMIT}], so there is no "
             "set of fits for the swaption to choose among"
         )
+
+    # The correlations at which the cap can be reached form runs of grid
+    # points. A run ends somewhere between its last node and the first node
+    # that cannot be reached, and a root in that stretch has no node on its
+    # far side to bracket it, so each end is located and scanned as a point of
+    # its own.
+    runs: list[list[tuple[float, float]]] = []
+    current: list[tuple[float, float]] = []
+    for index, (rho, value) in enumerate(zip(grid, values, strict=True)):
+        if value is None:
+            if current:
+                current.append(_reach_edge(reached, inside=current[-1][0], outside=rho))
+                runs.append(current)
+                current = []
+            continue
+        if not current and index > 0:
+            current.append(_reach_edge(reached, inside=rho, outside=grid[index - 1]))
+        current.append((rho, value))
+    if current:
+        runs.append(current)
+
     # A grid point that hits the premium exactly is a crossing on its own; a
     # pairwise scan that only looks for a strict sign change cannot see it.
-    brackets: list[tuple[float, float]] = [
-        (rho, rho) for rho, value in scanned if value == premium
-    ]
-    for (left, low), (right, high) in pairwise(scanned):
-        if (low - premium) * (high - premium) < 0.0:
-            brackets.append((left, right))
+    # No pair spans two runs: between them lies a correlation at which the cap
+    # cannot be reached and the premium is not defined.
+    brackets: list[tuple[float, float, float, float]] = []
+    for run in runs:
+        start, end = run[0][0], run[-1][0]
+        brackets.extend((rho, rho, start, end) for rho, value in run if value == premium)
+        for (left, low), (right, high) in pairwise(run):
+            if (low - premium) * (high - premium) < 0.0:
+                brackets.append((left, right, start, end))
     if not brackets:
-        values = [value for _, value in scanned]
+        attained = [value for run in runs for _, value in run]
+        slow = cap_price(
+            curve,
+            G2(a=model.a, sigma=0.0, b=model.b, eta=model.eta, rho=0.0),
+            dates=dates,
+            strike=strike,
+            accruals=accruals,
+            floor=floor,
+        )
         raise NoRoot(
-            f"no correlation reaches a premium of {premium!r} while repricing the cap: "
-            f"the reachable fits attain {min(values)!r} to {max(values)!r} across "
-            f"rho in [{scanned[0][0]:.3g}, {scanned[-1][0]:.3g}]"
+            f"no correlation reaches a premium of {premium!r} along the fits that take "
+            f"the upper of the volatilities repricing the cap: they attain "
+            f"{min(attained)!r} to {max(attained)!r} across rho in "
+            f"[{runs[0][0][0]:.6g}, {runs[-1][-1][0]:.6g}]"
+            + _lower_branch_note(cap_target, slow, runs)
         )
     brackets.sort()
-    left, right = brackets[0]
+    left, right, start, end = brackets[0]
     if left == right:
         root = Root(left, 0.0, 0, (left, right))
     else:
         root = brent(lambda rho: price(rho) - premium, left, right, tolerance=1e-12)
     answer = fitted(root.value)
-    low = max(root.value - _SLOPE_STEP, -_RHO_LIMIT)
-    high = min(root.value + _SLOPE_STEP, _RHO_LIMIT)
+    # The difference stays inside the run, so it never asks for a fit at a
+    # correlation the cap cannot be reached at.
+    low = max(root.value - _SLOPE_STEP, start)
+    high = min(root.value + _SLOPE_STEP, end)
     slope = (price(high) - price(low)) / (high - low)
     return CorrelationFit(
         model=answer,
