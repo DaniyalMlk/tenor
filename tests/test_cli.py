@@ -2028,7 +2028,7 @@ def test_g2_premium_no_fit_reaches_exits_with_the_range(
     long_curves: tuple[str, str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main([*g2_arguments(long_curves), "--premium", "0.05"]) == 2
-    assert "the reachable fits attain" in capsys.readouterr().err
+    assert "they attain" in capsys.readouterr().err
 
 
 def test_g2_premium_needs_a_swaption_to_fit_to(

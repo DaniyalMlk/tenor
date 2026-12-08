@@ -2074,3 +2074,26 @@ The first test compared slopes with one another and checked their sign, and a
 uniform factor of two keeps every ordering and every sign, so it passed. The
 test that replaced it does what the slope is documented to mean.
 
+## Phase 43 — The end of the correlations a cap can reach
+
+Phase 42's scan skipped a correlation at which the cap could not be reached,
+and no test ran that path: every fit in the suite used a cap that every
+correlation reaches. A cap below the slow factor's own price is reachable only
+up to a correlation that lies between two nodes, and the scan refused the model
+`sigma = 0.012, rho = -0.7` with "no correlation reaches", although it reprices
+both quotes on the branch the function searches.
+
+- [x] The end of each run of reachable correlations located by bisection and
+      scanned as a point of its own, so a root between the last reachable node
+      and that end is bracketed; the model above comes back with `rho` to
+      4e-15 and `sigma` to 3.5e-16
+- [x] No bracket spans a correlation at which the cap cannot be reached
+- [x] The slope at an answer closer to the end than its step is taken on one
+      side, instead of asking for a fit beyond the end
+- [x] The refusal says the upper branch was searched, and names the lower
+      branch only when the cap is below the slow factor's price; a lower-branch
+      model, `sigma = 0.004, rho = -0.9`, reprices both quotes and is refused
+      with that message, where the old one said no correlation fits
+- [x] Four of the five new tests fail against the old scan (the fifth asserts
+      the fixture, and holds either way), and restoring the centred slope alone
+      is caught by the slope test
