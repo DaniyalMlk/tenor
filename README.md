@@ -9,7 +9,7 @@ not approximately right, it is answering a different question. This library
 treats every convention as an argument with a name, never a default, and checks
 each one against the published rules rather than against itself.
 
-All forty-two phases in `ROADMAP.md` are built. The first seven are the
+All forty-three phases in `ROADMAP.md` are built. The first seven are the
 foundation: dates, day counts, holiday calendars and payment schedules;
 discount curves, compounding conventions and three interpolation schemes; a
 bootstrapper over deposits, futures and par swaps; bond analytics — price,
@@ -71,7 +71,7 @@ worked example enforces.
 python examples/worked.py     # all eleven sections, non-zero if a figure moves
 ```
 
-Behind them: 2262 tests, run on Python 3.10 through 3.13.
+Behind them: 2266 tests, run on Python 3.10 through 3.13.
 
 ## Installing
 
@@ -1639,6 +1639,15 @@ hold the slope at `rho = -0.8` to more than twenty times the slope at 0.6.
 `tenor g2 --premium` runs the fit on the co-terminal swaption against the
 command's own cap.
 
+A cap cheaper than the slow factor alone can be reached only where a negative
+correlation lets the fast factor cancel part of the slow one's variance, so the
+correlations that reach it stop somewhere inside the scan, and at each of them
+two fast volatilities reprice it. The fit searches the upper one, as
+`fit_fast_volatility` does, and locates where the reachable correlations end so
+that a root just short of that end is bracketed rather than missed. A premium
+that only a model on the lower branch produces is refused, and the refusal says
+which branch was searched rather than that no model fits.
+
 ## A swap rate paid outside the measure it is a martingale under
 
 Every option above is priced by making the forward swap rate a martingale under
@@ -2468,7 +2477,7 @@ is not repeated here.
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 2262 tests
+pytest          # 2266 tests
 mypy --strict
 ruff check .
 ```
