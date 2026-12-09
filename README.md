@@ -2504,12 +2504,6 @@ is not repeated here.
 - **No holiday calendar is bundled.** `WEEKENDS_ONLY` is the only calendar the
   package ships. Real holidays are the caller's to supply through
   `calendar_from`.
-- **Inflation is projected without a forward-implied path.** Past the
-  published history, `ReferenceIndex.projected` grows the index at one annual
-  rate for every year. A `Seasonality` shapes the months inside each year and
-  cannot change a year's growth, so breakeven quotes at several maturities
-  cannot be turned into one path. A caller who needs that builds the monthly
-  series instead.
 
 ## Development
 
