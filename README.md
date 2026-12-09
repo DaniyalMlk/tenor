@@ -9,7 +9,7 @@ not approximately right, it is answering a different question. This library
 treats every convention as an argument with a name, never a default, and checks
 each one against the published rules rather than against itself.
 
-All forty-three phases in `ROADMAP.md` are built. The first seven are the
+All forty-four phases in `ROADMAP.md` are built. The first seven are the
 foundation: dates, day counts, holiday calendars and payment schedules;
 discount curves, compounding conventions and three interpolation schemes; a
 bootstrapper over deposits, futures and par swaps; bond analytics — price,
@@ -71,7 +71,7 @@ worked example enforces.
 python examples/worked.py     # all eleven sections, non-zero if a figure moves
 ```
 
-Behind them: 2266 tests, run on Python 3.10 through 3.13.
+Behind them: 2312 tests, run on Python 3.10 through 3.13.
 
 ## Installing
 
@@ -234,6 +234,17 @@ linker.real_modified_duration(0.011, date(2025, 9, 15)) # 6.19 years
 
 breakeven_inflation(0.0425, 0.011)                      # 0.031157, Fisher exact
 breakeven_inflation(0.0425, 0.011, exact=False)         # 0.031500, as quoted
+```
+
+Past the published history the index is projected at one annual rate. A
+`Seasonality` estimated from a history of at least thirteen months shapes that
+rate within each year, and every function that projects takes it:
+
+```python
+from tenor import Seasonality
+
+shape = Seasonality.estimate(history)        # twelve adjustments summing to zero
+linker.nominal_cashflows(history, settlement, projection=0.025, seasonality=shape)
 ```
 
 ## The command line
@@ -532,6 +543,31 @@ month that is absent. Projecting past the end of the series is a different matte
 it is the ordinary condition of every flow beyond the next quarter, so it raises
 `Unpublished` — which the caller answers by supplying an inflation rate, not by
 fixing the call.
+
+### A seasonal pattern moves inflation between months, never between years
+
+A price index does not rise evenly through the year, and a linker indexed three
+months back carries the season of the months it references: a June payment is
+indexed to March and April, so it carries March's and April's pattern, not
+June's. `Seasonality` holds twelve monthly log adjustments, and they must sum to
+zero. That rule is what makes the pattern safe to lay over a projection. Over
+any twelve months the adjustments cancel, so any two dates a year apart, on the
+same day of a month of the same length, grow at exactly the annual rate the
+caller gave. A pattern that does not sum to zero would change that rate as
+well as its timing, so it is refused, and `Seasonality.centred` is there for a
+caller who means to centre one.
+
+`Seasonality.estimate` averages the month-on-month log changes per calendar
+month and then centres the twelve averages. The order matters on a history that
+does not run in whole years. Subtracting the mean of all the changes instead
+weights the months held twice more heavily, the twelve then miss zero, and the
+pattern takes a share of the annual rate.
+
+The tests project a year the series already holds and compare. On a history
+with no trend, the flat path misses by between 1% and 2% somewhere in the year
+and the seasonal path reproduces the held-out year to 1e-14. With a 2.5% trend
+the seasonal path is off by less than 3e-4, and that residual is the flat path's
+own convention: the series compounds by month and the projection by ACT/365.
 
 ### "30/360" names three different rules
 
@@ -2479,7 +2515,7 @@ is not repeated here.
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 2266 tests
+pytest          # 2312 tests
 mypy --strict
 ruff check .
 ```

@@ -2097,3 +2097,35 @@ both quotes on the branch the function searches.
 - [x] Four of the five new tests fail against the old scan (the fifth asserts
       the fixture, and holds either way), and restoring the centred slope alone
       is caught by the slope test
+
+## Phase 44 — A seasonal pattern over the projected index
+
+Past the published history the reference index grew at one annual rate, so
+every month of a projected year rose by the same amount. A price index does
+not, and a linker indexed three months back carries the season of the months
+it references, which moves money between payment dates.
+
+- [x] `Seasonality`: twelve monthly log adjustments, January first, refused
+      unless they sum to zero within 1e-12, so a pattern moves when in the year
+      the index rises and never how much over a year; `centred` for a pattern
+      that means to be centred
+- [x] `Seasonality.estimate`: month-on-month log changes averaged per calendar
+      month, then centred, recovering a pattern from a history built from it to
+      1e-14 at 13, 19 and 96 months and three starting months; `years=` keeps
+      only the most recent changes
+- [x] `ReferenceIndex.projected(..., seasonality=)`, read through the index's
+      own lag and interpolation and scaled to one at the anchor; any two dates
+      a year apart on the same day of a month of the same length grow at the
+      flat rate to 1e-14
+- [x] The pattern lands on the reference month at lags of three and eight
+      months, and a monthly index steps once a month under it too
+- [x] A held-out year is reproduced to 1e-14 when the series has no trend,
+      against a flat path that misses by 1% to 2%; with a 2.5% trend the
+      residual stays under 3e-4 and is the flat path's ACT/365 compounding
+- [x] The same argument on `redemption_ratio`, `nominal_cashflows`,
+      `nominal_price_from_curve`, `implied_inflation_from_price` and
+      `index_accretion`, and `tenor linker --seasonal`; published flows and the
+      published share of the accretion do not move under it
+- [x] The known-gaps line now names what is still missing, a forward-implied
+      path, and its predicate measures every year of a seasonal projection
+      growing at the one rate it was given
