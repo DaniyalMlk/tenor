@@ -111,6 +111,7 @@ from .hullwhite import (
     swaption_price,
 )
 from .inflation import (
+    InflationCurve,
     LinkedBond,
     ReferenceIndex,
     Seasonality,
@@ -329,6 +330,23 @@ def parse_index(text: str) -> ReferenceIndex:
     if not values:
         raise ValueError("the index file has no figures in it")
     return ReferenceIndex(values)
+
+
+def _inflation_curve(text: str) -> InflationCurve:
+    """``1:0.031,2:0.028`` as an inflation curve, for argparse to report on."""
+    pillars = []
+    for item in text.split(","):
+        years, separator, rate = item.partition(":")
+        if not separator:
+            raise argparse.ArgumentTypeError(f"{item!r} is not YEARS:RATE")
+        try:
+            pillars.append((float(years), float(rate)))
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{item!r} is not YEARS:RATE") from None
+    try:
+        return InflationCurve(tuple(pillars))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
 
 
 def _linker(arguments: argparse.Namespace, reference: date) -> LinkedBond:
@@ -991,6 +1009,9 @@ def run_linker(arguments: argparse.Namespace) -> dict[str, object]:
     index = parse_index(Path(arguments.index).read_text())
     bond = _linker(arguments, reference)
     seasonality = Seasonality.estimate(index) if arguments.seasonal else None
+    projection: float | InflationCurve = (
+        arguments.projection if arguments.inflation_curve is None else arguments.inflation_curve
+    )
 
     if arguments.real_quote is not None:
         solved = bond.real_yield_from_clean(arguments.real_quote, reference)
@@ -1007,10 +1028,10 @@ def run_linker(arguments: argparse.Namespace) -> dict[str, object]:
 
     ratio = bond.index_ratio(index, reference)
     redemption_ratio, floored = bond.redemption_ratio(
-        index, projection=arguments.projection, seasonality=seasonality
+        index, projection=projection, seasonality=seasonality
     )
     nominal = bond.nominal_price_from_curve(
-        built.curve, index, reference, projection=arguments.projection, seasonality=seasonality
+        built.curve, index, reference, projection=projection, seasonality=seasonality
     )
     invoice = bond.settlement_amount(real_clean, index, reference)
     result: dict[str, object] = {
@@ -1026,7 +1047,9 @@ def run_linker(arguments: argparse.Namespace) -> dict[str, object]:
         "real_modified_duration": bond.real_modified_duration(real_yield, reference),
         "real_convexity": bond.real_convexity(real_yield, reference),
         "settlement_amount": invoice,
-        "projection": arguments.projection,
+        "projection": (
+            projection if isinstance(projection, float) else [list(p) for p in projection.pillars]
+        ),
         "redemption_index_ratio": redemption_ratio,
         "deflation_floor_binds": floored,
         "nominal_present_value": nominal,
@@ -1050,7 +1073,7 @@ def run_linker(arguments: argparse.Namespace) -> dict[str, object]:
         reference,
         horizon,
         bond.base_index,
-        projection=arguments.projection,
+        projection=projection,
         seasonality=seasonality,
     )
     result["accretion_one_year"] = {
@@ -1071,7 +1094,7 @@ def run_linker(arguments: argparse.Namespace) -> dict[str, object]:
                 "redemption": flow.redemption,
             }
             for flow in bond.nominal_cashflows(
-                index, reference, projection=arguments.projection, seasonality=seasonality
+                index, reference, projection=projection, seasonality=seasonality
             )
         ]
     return result
@@ -2963,13 +2986,21 @@ def parser() -> argparse.ArgumentParser:
         type=float,
         help="a real clean price to solve the real yield against instead",
     )
-    linked.add_argument(
+    path = linked.add_mutually_exclusive_group(required=True)
+    path.add_argument(
         "--projection",
-        required=True,
         type=float,
         help="annual inflation for every flow past the published index. Required "
         "rather than defaulted, because it is an assumption about the future "
         "price level and a default of zero would be a silent one.",
+    )
+    path.add_argument(
+        "--inflation-curve",
+        type=_inflation_curve,
+        metavar="YEARS:RATE,...",
+        help="zero-coupon inflation rates by horizon instead, as 1:0.031,2:0.028,5:0.025; "
+        "horizons are years from the last date the index reaches, and a flow past "
+        "the last one is refused",
     )
     linked.add_argument(
         "--seasonal",

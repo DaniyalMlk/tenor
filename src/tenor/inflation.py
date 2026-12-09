@@ -72,6 +72,7 @@ __all__ = [
     "BadLinker",
     "IndexAccretion",
     "IndexInterpolation",
+    "InflationCurve",
     "LinkedBond",
     "LinkedCashflow",
     "ReferenceIndex",
@@ -145,6 +146,95 @@ def _days_in_month(year: int, month: int) -> int:
 #: near 1e-19; a pattern that was never centred misses by its own mean, which
 #: for any pattern worth stating is many orders of magnitude larger.
 SEASONAL_SUM_TOLERANCE = 1e-12
+
+
+@dataclass(frozen=True)
+class InflationCurve:
+    """Zero-coupon inflation rates by horizon, for a projection that is not flat.
+
+    ``pillars`` pairs a horizon in years, measured from the projection's anchor,
+    with the annual zero-coupon rate over that horizon — the fixed rate of a
+    zero-coupon inflation swap, whose payoff is the index growth against
+    ``(1 + rate) ** years``. Several of them say that inflation is expected to
+    differ between the next two years and the three after, which one flat rate
+    cannot say.
+
+    **Between pillars the forward rate is flat.** Cumulative log growth is
+    interpolated linearly in time, so each pillar is repriced exactly and the
+    annual rate between two pillars is one number, :meth:`forward`. Linear
+    interpolation of the zero rates themselves would also reprice the pillars,
+    and would make the forward rate drift within each interval for no reason
+    the quotes give. Before the first pillar the first rate applies. Past the
+    last one the curve is refused rather than extended, as a discount curve is:
+    nothing quoted says what inflation does there.
+    """
+
+    pillars: tuple[tuple[float, float], ...]
+
+    def __post_init__(self) -> None:
+        pillars = tuple((float(years), float(rate)) for years, rate in self.pillars)
+        if not pillars:
+            raise BadIndex("an inflation curve needs at least one pillar")
+        for years, rate in pillars:
+            if not math.isfinite(years) or years <= 0.0:
+                raise BadIndex(
+                    f"a pillar at {years!r} years; a horizon has to be positive and finite"
+                )
+            if not math.isfinite(rate) or rate <= -1.0:
+                raise BadIndex(
+                    f"the rate at {years!r} years is {rate!r}; it has to be finite and "
+                    "above -100%"
+                )
+        for (earlier, _), (later, _) in itertools.pairwise(pillars):
+            if later <= earlier:
+                raise BadIndex(
+                    f"pillars at {earlier!r} then {later!r} years; horizons have to "
+                    "strictly increase"
+                )
+        object.__setattr__(self, "pillars", pillars)
+
+    @classmethod
+    def flat(cls, rate: float, years: float) -> InflationCurve:
+        """One rate out to ``years``: the flat projection, written as a curve."""
+        return cls(((years, rate),))
+
+    @property
+    def last(self) -> float:
+        """The longest horizon the curve covers, in years."""
+        return self.pillars[-1][0]
+
+    def _log_growth(self, years: float) -> float:
+        if years < 0.0:
+            raise BadIndex(f"a horizon of {years!r} years is before the anchor")
+        if years > self.last:
+            raise BadIndex(
+                f"a horizon of {years:.4f} years is past the last pillar at "
+                f"{self.last!r}; the curve is not extended beyond what was quoted"
+            )
+        previous_years, previous_log = 0.0, 0.0
+        for pillar_years, rate in self.pillars:
+            log = pillar_years * math.log1p(rate)
+            if years <= pillar_years:
+                weight = (years - previous_years) / (pillar_years - previous_years)
+                return previous_log + weight * (log - previous_log)
+            previous_years, previous_log = pillar_years, log
+        raise AssertionError("unreachable: the horizon was checked against the last pillar")
+
+    def growth(self, years: float) -> float:
+        """Index growth from the anchor to ``years`` after it."""
+        return math.exp(self._log_growth(years))
+
+    def zero_rate(self, years: float) -> float:
+        """The annual zero-coupon rate to ``years``, which reprices each pillar."""
+        if years <= 0.0:
+            raise BadIndex(f"a horizon of {years!r} years has no annual rate")
+        return math.expm1(self._log_growth(years) / years)
+
+    def forward(self, start: float, end: float) -> float:
+        """The annual inflation rate implied between two horizons."""
+        if end <= start:
+            raise BadIndex(f"{end!r} is not after {start!r}, so there is no forward rate")
+        return math.expm1((self._log_growth(end) - self._log_growth(start)) / (end - start))
 
 
 @dataclass(frozen=True)
@@ -396,7 +486,7 @@ class ReferenceIndex:
         self,
         day: date,
         *,
-        rate: float,
+        rate: float | InflationCurve,
         anchor: date | None = None,
         seasonality: Seasonality | None = None,
     ) -> float:
@@ -405,15 +495,16 @@ class ReferenceIndex:
         Beyond :meth:`last_known_date` the index is grown from the last known
         reference value at a constant annual ``rate``, compounded over the ACT/365
         fraction. That is an assumption, and it is the caller's: a flat inflation
-        path is the simplest thing that is not silently zero.
+        path is the simplest thing that is not silently zero. ``rate`` may be an
+        :class:`InflationCurve` instead, whose horizons are ACT/365 years from
+        the anchor, for a path whose annual rate differs by horizon.
 
         ``seasonality`` lays a repeating monthly pattern over that path, scaled
         to be exactly one at the anchor so the projection still starts from the
         last known value. Because the pattern's twelve adjustments sum to zero,
         any two dates twelve months apart on the same day of a month of the same
         length see the same seasonal factor, and the growth between them is the
-        flat path's growth. A forward-implied path, one rate per horizon, is not
-        offered; a caller who needs one builds the monthly series instead.
+        growth of the path underneath, flat or curved.
         """
         if self.is_known(day):
             return self.reference(day)
@@ -430,7 +521,10 @@ class ReferenceIndex:
         years = year_fraction(start, day, Basis.ACT_365F)
         # float ** float is complex in general, so the narrowing happens here,
         # as it does in `tenor.bond._discount`.
-        flat = base * float((1.0 + rate) ** years)
+        if isinstance(rate, InflationCurve):
+            flat = base * rate.growth(years)
+        else:
+            flat = base * float((1.0 + rate) ** years)
         if seasonality is None:
             return flat
         return flat * (seasonality.level(self, day) / seasonality.level(self, start))
@@ -601,7 +695,7 @@ class LinkedBond:
         self,
         index: ReferenceIndex,
         *,
-        projection: float | None = None,
+        projection: float | InflationCurve | None = None,
         seasonality: Seasonality | None = None,
     ) -> tuple[float, bool]:
         """The ratio applied to the principal, and whether the floor bound it.
@@ -628,13 +722,14 @@ class LinkedBond:
         index: ReferenceIndex,
         settlement: date,
         *,
-        projection: float | None = None,
+        projection: float | InflationCurve | None = None,
         seasonality: Seasonality | None = None,
     ) -> tuple[LinkedCashflow, ...]:
         """Every remaining flow, in real and nominal terms.
 
-        ``projection`` is the annual inflation rate used for any payment date
-        past the published history. Omitting it is not a default of zero: a flow
+        ``projection`` is the annual inflation rate, or the
+        :class:`InflationCurve`, used for any payment date past the published
+        history. Omitting it is not a default of zero: a flow
         that needs a projection and has not been given one raises
         :class:`Unpublished`, naming the date. A bond with more than a quarter to
         run always has such flows, so the argument is effectively required — and
@@ -652,7 +747,7 @@ class LinkedBond:
                     f"the flow on {flow.day.isoformat()} needs a reference index "
                     f"past the published series, which runs to "
                     f"{index.last_known_date().isoformat()}; pass projection= to "
-                    f"state the inflation rate it should be grown at"
+                    f"state the inflation rate or curve it should be grown at"
                 )
             else:
                 ratio = (
@@ -723,7 +818,7 @@ class LinkedBond:
         index: ReferenceIndex,
         settlement: date,
         *,
-        projection: float,
+        projection: float | InflationCurve,
         seasonality: Seasonality | None = None,
     ) -> float:
         """Present value of the projected nominal flows off a nominal curve.
@@ -897,7 +992,7 @@ def index_accretion(
     end: date,
     base: float,
     *,
-    projection: float,
+    projection: float | InflationCurve,
     seasonality: Seasonality | None = None,
 ) -> IndexAccretion:
     """Split the index accretion between two dates into known and projected.

@@ -9,7 +9,7 @@ not approximately right, it is answering a different question. This library
 treats every convention as an argument with a name, never a default, and checks
 each one against the published rules rather than against itself.
 
-All forty-four phases in `ROADMAP.md` are built. The first seven are the
+All forty-five phases in `ROADMAP.md` are built. The first seven are the
 foundation: dates, day counts, holiday calendars and payment schedules;
 discount curves, compounding conventions and three interpolation schemes; a
 bootstrapper over deposits, futures and par swaps; bond analytics — price,
@@ -71,7 +71,7 @@ worked example enforces.
 python examples/worked.py     # all eleven sections, non-zero if a figure moves
 ```
 
-Behind them: 2312 tests, run on Python 3.10 through 3.13.
+Behind them: 2352 tests, run on Python 3.10 through 3.13.
 
 ## Installing
 
@@ -236,15 +236,18 @@ breakeven_inflation(0.0425, 0.011)                      # 0.031157, Fisher exact
 breakeven_inflation(0.0425, 0.011, exact=False)         # 0.031500, as quoted
 ```
 
-Past the published history the index is projected at one annual rate. A
-`Seasonality` estimated from a history of at least thirteen months shapes that
-rate within each year, and every function that projects takes it:
+Past the published history the index is projected at one annual rate, or
+along an `InflationCurve` of zero-coupon inflation swap rates. A `Seasonality`
+estimated from a history of at least thirteen months shapes either within each
+year, and every function that projects takes both:
 
 ```python
-from tenor import Seasonality
+from tenor import InflationCurve, Seasonality
 
+curve = InflationCurve(((1.0, 0.031), (2.0, 0.028), (5.0, 0.025), (10.0, 0.0245)))
+curve.forward(1.0, 2.0)                      # 0.025009, the second year alone
 shape = Seasonality.estimate(history)        # twelve adjustments summing to zero
-linker.nominal_cashflows(history, settlement, projection=0.025, seasonality=shape)
+linker.nominal_cashflows(history, settlement, projection=curve, seasonality=shape)
 ```
 
 ## The command line
@@ -568,6 +571,25 @@ with no trend, the flat path misses by between 1% and 2% somewhere in the year
 and the seasonal path reproduces the held-out year to 1e-14. With a 2.5% trend
 the seasonal path is off by less than 3e-4, and that residual is the flat path's
 own convention: the series compounds by month and the projection by ACT/365.
+
+### An inflation curve is flat between its quotes, and stops at the last one
+
+One flat rate cannot say that inflation over the next year is expected to run
+above the rate over the five after it, which is the shape zero-coupon
+inflation swaps usually quote. `InflationCurve` takes those quotes as pairs of
+horizon and rate, with horizons in ACT/365 years from the date the published
+index stops reaching. Every pillar is repriced exactly.
+
+Between pillars, cumulative log growth is interpolated linearly, so the
+forward rate is one number per interval. On the quotes above, the second year
+runs at 2.50% after a first year at 3.10%. Interpolating the zero rates
+themselves would also reprice every pillar, but its one-year forwards between
+the 2- and 5-year pillars spread by more than a basis point for no reason the
+quotes give, and a test writes that alternative out to show it. Past the last
+pillar the curve is refused, as a discount curve is, and a linker that matures
+beyond it is refused by date. A one-pillar curve is the flat projection, to
+1e-14. On the command line, `--inflation-curve 1:0.031,2:0.028,5:0.025` takes
+the place of `--projection`.
 
 ### "30/360" names three different rules
 
@@ -2504,18 +2526,12 @@ is not repeated here.
 - **No holiday calendar is bundled.** `WEEKENDS_ONLY` is the only calendar the
   package ships. Real holidays are the caller's to supply through
   `calendar_from`.
-- **Inflation is projected without a forward-implied path.** Past the
-  published history, `ReferenceIndex.projected` grows the index at one annual
-  rate for every year. A `Seasonality` shapes the months inside each year and
-  cannot change a year's growth, so breakeven quotes at several maturities
-  cannot be turned into one path. A caller who needs that builds the monthly
-  series instead.
 
 ## Development
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 2312 tests
+pytest          # 2352 tests
 mypy --strict
 ruff check .
 ```
