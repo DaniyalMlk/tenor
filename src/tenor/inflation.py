@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import itertools
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
@@ -66,6 +67,7 @@ from .solve import Root, brent
 
 __all__ = [
     "DEFAULT_LAG_MONTHS",
+    "SEASONAL_SUM_TOLERANCE",
     "BadIndex",
     "BadLinker",
     "IndexAccretion",
@@ -73,6 +75,7 @@ __all__ = [
     "LinkedBond",
     "LinkedCashflow",
     "ReferenceIndex",
+    "Seasonality",
     "Unpublished",
     "breakeven_from_prices",
     "breakeven_inflation",
@@ -135,6 +138,146 @@ def _days_in_month(year: int, month: int) -> int:
         return 31
     following = date(year, month + 1, 1)
     return (following - date(year, month, 1)).days
+
+
+#: How far twelve seasonal adjustments may sum from zero and still be accepted.
+#: Centring twelve adjustments of a few tenths of a percent leaves a residue
+#: near 1e-19; a pattern that was never centred misses by its own mean, which
+#: for any pattern worth stating is many orders of magnitude larger.
+SEASONAL_SUM_TOLERANCE = 1e-12
+
+
+@dataclass(frozen=True)
+class Seasonality:
+    """A repeating monthly pattern laid over a projected inflation path.
+
+    ``adjustments`` holds twelve figures, January first, each the amount by
+    which that calendar month's log change in the index differs from an
+    average month. A December adjustment of ``-0.002`` says the December print
+    is usually about 0.2% lower, relative to November, than the trend alone
+    would make it.
+
+    **The twelve have to sum to zero**, and that is what makes the pattern
+    safe to apply: over any twelve consecutive months the adjustments cancel,
+    so the seasonality moves *when* in the year the index rises and never *how
+    much* it rises over a year. The annual rate stays the caller's assumption
+    and the pattern only redistributes it. A pattern that does not sum to zero
+    would quietly change that rate, so it is refused rather than centred;
+    :meth:`centred` exists for a caller who means to centre it.
+    """
+
+    adjustments: tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        if len(self.adjustments) != 12:
+            raise BadIndex(
+                f"a seasonal pattern needs one adjustment per calendar month, "
+                f"and {len(self.adjustments)} were given"
+            )
+        for month, value in enumerate(self.adjustments, start=1):
+            if not math.isfinite(value):
+                raise BadIndex(
+                    f"the adjustment for month {month} is {value!r}; every "
+                    "adjustment has to be finite"
+                )
+        total = math.fsum(self.adjustments)
+        if abs(total) > SEASONAL_SUM_TOLERANCE:
+            raise BadIndex(
+                f"the twelve adjustments sum to {total:.3g}, not zero, so "
+                "applying them would change the annual inflation rate as well as "
+                "its timing; Seasonality.centred removes the mean if that is "
+                "what was meant"
+            )
+
+    @classmethod
+    def centred(cls, adjustments: Sequence[float]) -> Seasonality:
+        """The pattern with its mean removed, so the twelve sum to zero."""
+        values = tuple(float(value) for value in adjustments)
+        if len(values) != 12:
+            raise BadIndex(
+                f"a seasonal pattern needs one adjustment per calendar month, "
+                f"and {len(values)} were given"
+            )
+        mean = math.fsum(values) / 12.0
+        return cls(tuple(value - mean for value in values))
+
+    @classmethod
+    def estimate(cls, index: ReferenceIndex, *, years: int | None = None) -> Seasonality:
+        """The average seasonal pattern in a published series.
+
+        Each month-on-month log change is filed under the calendar month it
+        ends in, each calendar month's changes are averaged, and the twelve
+        averages are centred. Averaging per calendar month *before* centring is
+        the point: a series that starts in March holds one more March change
+        than December change, and subtracting the mean of all the changes
+        instead would subtract a mean weighted towards the months held twice.
+        The twelve would then not sum to zero, and the pattern would carry a
+        share of the annual rate.
+
+        ``years`` keeps only the most recent ``12 * years`` changes, for a
+        pattern that has shifted. Every calendar month needs at least one
+        change, so a series has to hold thirteen consecutive figures.
+        """
+        keys = sorted(_month_index(year, month) for year, month in index.values)
+        changes = [
+            (
+                _from_month_index(later)[1],
+                math.log(
+                    index.values[_from_month_index(later)]
+                    / index.values[_from_month_index(earlier)]
+                ),
+            )
+            for earlier, later in itertools.pairwise(keys)
+        ]
+        if years is not None:
+            if years < 1:
+                raise BadIndex(f"years is {years}; a seasonal estimate needs at least one")
+            wanted = 12 * years
+            if len(changes) < wanted:
+                raise BadIndex(
+                    f"{years} years of month-on-month changes needs "
+                    f"{wanted + 1} consecutive figures, and the series has "
+                    f"{len(keys)}"
+                )
+            changes = changes[-wanted:]
+        by_month: dict[int, list[float]] = {month: [] for month in range(1, 13)}
+        for month, change in changes:
+            by_month[month].append(change)
+        empty = [month for month, values in by_month.items() if not values]
+        if empty:
+            raise BadIndex(
+                f"no change ends in month {empty[0]}, so its seasonal adjustment "
+                f"cannot be estimated; the series has {len(keys)} figures and a "
+                "pattern needs at least thirteen consecutive ones"
+            )
+        return cls.centred(
+            [math.fsum(by_month[month]) / len(by_month[month]) for month in range(1, 13)]
+        )
+
+    def _log_level(self, month: int) -> float:
+        """Cumulative adjustment from the end of December to the end of ``month``.
+
+        A function of the calendar month alone, so it repeats exactly every
+        twelve months — in floating point too, not merely in exact arithmetic,
+        which is what lets a year-on-year growth come out untouched.
+        """
+        return math.fsum(self.adjustments[:month])
+
+    def level(self, index: ReferenceIndex, day: date) -> float:
+        """The seasonal factor at ``day``, read through the index's own lag.
+
+        The factor belongs to the *reference* months, not to the calendar
+        month of ``day``: with a three-month lag a June payment is indexed to
+        March and April, so it carries March's and April's seasonality. It is
+        interpolated between those two months exactly as the index is.
+        """
+        first, second = index.reference_months(day)
+        start = math.exp(self._log_level(first[1]))
+        if index.interpolation is IndexInterpolation.MONTHLY or day.day == 1:
+            return start
+        end = math.exp(self._log_level(second[1]))
+        length = _days_in_month(day.year, day.month)
+        return start + (day.day - 1) / length * (end - start)
 
 
 @dataclass(frozen=True)
@@ -249,14 +392,28 @@ class ReferenceIndex:
         year, month = _from_month_index(_month_index(year, month) + self.lag_months)
         return date(year, month, 1)
 
-    def projected(self, day: date, *, rate: float, anchor: date | None = None) -> float:
+    def projected(
+        self,
+        day: date,
+        *,
+        rate: float,
+        anchor: date | None = None,
+        seasonality: Seasonality | None = None,
+    ) -> float:
         """The reference index at ``day``, projecting past the published history.
 
         Beyond :meth:`last_known_date` the index is grown from the last known
         reference value at a constant annual ``rate``, compounded over the ACT/365
         fraction. That is an assumption, and it is the caller's: a flat inflation
-        path is the simplest thing that is not silently zero, and anyone who wants
-        a seasonal or forward-implied path should build the series instead.
+        path is the simplest thing that is not silently zero.
+
+        ``seasonality`` lays a repeating monthly pattern over that path, scaled
+        to be exactly one at the anchor so the projection still starts from the
+        last known value. Because the pattern's twelve adjustments sum to zero,
+        any two dates twelve months apart on the same day of a month of the same
+        length see the same seasonal factor, and the growth between them is the
+        flat path's growth. A forward-implied path, one rate per horizon, is not
+        offered; a caller who needs one builds the monthly series instead.
         """
         if self.is_known(day):
             return self.reference(day)
@@ -273,7 +430,10 @@ class ReferenceIndex:
         years = year_fraction(start, day, Basis.ACT_365F)
         # float ** float is complex in general, so the narrowing happens here,
         # as it does in `tenor.bond._discount`.
-        return base * float((1.0 + rate) ** years)
+        flat = base * float((1.0 + rate) ** years)
+        if seasonality is None:
+            return flat
+        return flat * (seasonality.level(self, day) / seasonality.level(self, start))
 
     def ratio(self, day: date, base: float) -> float:
         """Reference index at ``day`` over the bond's base index."""
@@ -438,7 +598,11 @@ class LinkedBond:
         return index.ratio(settlement, self.base_index)
 
     def redemption_ratio(
-        self, index: ReferenceIndex, *, projection: float | None = None
+        self,
+        index: ReferenceIndex,
+        *,
+        projection: float | None = None,
+        seasonality: Seasonality | None = None,
     ) -> tuple[float, bool]:
         """The ratio applied to the principal, and whether the floor bound it.
 
@@ -450,7 +614,10 @@ class LinkedBond:
             raw = index.ratio(self.maturity, self.base_index)
         else:
             raw = (
-                index.projected(self.maturity, rate=projection) / self.base_index
+                index.projected(
+                    self.maturity, rate=projection, seasonality=seasonality
+                )
+                / self.base_index
             )
         if self.deflation_floor and raw < 1.0:
             return 1.0, True
@@ -462,6 +629,7 @@ class LinkedBond:
         settlement: date,
         *,
         projection: float | None = None,
+        seasonality: Seasonality | None = None,
     ) -> tuple[LinkedCashflow, ...]:
         """Every remaining flow, in real and nominal terms.
 
@@ -471,7 +639,8 @@ class LinkedBond:
         :class:`Unpublished`, naming the date. A bond with more than a quarter to
         run always has such flows, so the argument is effectively required — and
         making it explicit is the point, since the number it produces is an
-        assumption about the future price level.
+        assumption about the future price level. ``seasonality`` shapes that
+        path within each year and is ignored for a flow already published.
         """
         flows = []
         for flow in self._real_bond().cashflows(settlement):
@@ -487,7 +656,10 @@ class LinkedBond:
                 )
             else:
                 ratio = (
-                    index.projected(flow.day, rate=projection) / self.base_index
+                    index.projected(
+                        flow.day, rate=projection, seasonality=seasonality
+                    )
+                    / self.base_index
                 )
             if not flow.redemption:
                 flows.append(
@@ -552,6 +724,7 @@ class LinkedBond:
         settlement: date,
         *,
         projection: float,
+        seasonality: Seasonality | None = None,
     ) -> float:
         """Present value of the projected nominal flows off a nominal curve.
 
@@ -562,7 +735,7 @@ class LinkedBond:
         """
         total = 0.0
         for flow in self.nominal_cashflows(
-            index, settlement, projection=projection
+            index, settlement, projection=projection, seasonality=seasonality
         ):
             total += flow.nominal_amount * curve.discount(flow.day)
         return total
@@ -641,6 +814,7 @@ def implied_inflation_from_price(
     nominal_price: float,
     low: float = -0.05,
     high: float = 0.20,
+    seasonality: Seasonality | None = None,
 ) -> Root:
     """The flat inflation path that reprices a linker off a nominal curve.
 
@@ -650,12 +824,16 @@ def implied_inflation_from_price(
     constant inflation rate makes this bond's projected money flows worth its
     invoice. It needs a curve and gives a number that is not contaminated by a
     second bond's liquidity.
+
+    With ``seasonality`` the path is that pattern laid over a constant annual
+    rate, and the rate solved for is the annual one: the pattern moves money
+    between payment dates within a year and the solve absorbs what is left.
     """
 
     def objective(rate: float) -> float:
         return (
             linker.nominal_price_from_curve(
-                curve, index, settlement, projection=rate
+                curve, index, settlement, projection=rate, seasonality=seasonality
             )
             - nominal_price
         )
@@ -720,8 +898,13 @@ def index_accretion(
     base: float,
     *,
     projection: float,
+    seasonality: Seasonality | None = None,
 ) -> IndexAccretion:
-    """Split the index accretion between two dates into known and projected."""
+    """Split the index accretion between two dates into known and projected.
+
+    ``seasonality`` moves the projected part and never the known part, which is
+    published and needs no assumption of either kind.
+    """
     if end <= start:
         raise BadIndex(
             f"{end.isoformat()} is not after {start.isoformat()}"
@@ -732,8 +915,8 @@ def index_accretion(
     return IndexAccretion(
         start=start,
         end=end,
-        start_ratio=index.projected(start, rate=projection) / base,
-        end_ratio=index.projected(end, rate=projection) / base,
+        start_ratio=index.projected(start, rate=projection, seasonality=seasonality) / base,
+        end_ratio=index.projected(end, rate=projection, seasonality=seasonality) / base,
         known_through=known_through,
-        known_ratio=index.projected(known_through, rate=projection) / base,
+        known_ratio=index.projected(known_through, rate=projection, seasonality=seasonality) / base,
     )

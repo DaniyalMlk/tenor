@@ -93,6 +93,7 @@ WORDS = {
     "forty-one": 41,
     "forty-two": 42,
     "forty-three": 43,
+    "forty-four": 44,
 }
 
 #: The sentence the count is written in, on the front page.

@@ -113,6 +113,7 @@ from .hullwhite import (
 from .inflation import (
     LinkedBond,
     ReferenceIndex,
+    Seasonality,
     breakeven_inflation,
     implied_inflation_from_price,
     index_accretion,
@@ -989,6 +990,7 @@ def run_linker(arguments: argparse.Namespace) -> dict[str, object]:
     reference = built.curve.reference
     index = parse_index(Path(arguments.index).read_text())
     bond = _linker(arguments, reference)
+    seasonality = Seasonality.estimate(index) if arguments.seasonal else None
 
     if arguments.real_quote is not None:
         solved = bond.real_yield_from_clean(arguments.real_quote, reference)
@@ -1004,9 +1006,11 @@ def run_linker(arguments: argparse.Namespace) -> dict[str, object]:
         real_clean = bond.real_clean_price(real_yield, reference)
 
     ratio = bond.index_ratio(index, reference)
-    redemption_ratio, floored = bond.redemption_ratio(index, projection=arguments.projection)
+    redemption_ratio, floored = bond.redemption_ratio(
+        index, projection=arguments.projection, seasonality=seasonality
+    )
     nominal = bond.nominal_price_from_curve(
-        built.curve, index, reference, projection=arguments.projection
+        built.curve, index, reference, projection=arguments.projection, seasonality=seasonality
     )
     invoice = bond.settlement_amount(real_clean, index, reference)
     result: dict[str, object] = {
@@ -1027,8 +1031,10 @@ def run_linker(arguments: argparse.Namespace) -> dict[str, object]:
         "deflation_floor_binds": floored,
         "nominal_present_value": nominal,
     }
+    if seasonality is not None:
+        result["seasonality"] = list(seasonality.adjustments)
     implied = implied_inflation_from_price(
-        bond, built.curve, index, reference, nominal_price=invoice
+        bond, built.curve, index, reference, nominal_price=invoice, seasonality=seasonality
     )
     if implied.converged:
         result["inflation_implied_by_the_invoice"] = implied.value
@@ -1040,7 +1046,12 @@ def run_linker(arguments: argparse.Namespace) -> dict[str, object]:
         )
     horizon = date(reference.year + 1, reference.month, reference.day)
     split = index_accretion(
-        index, reference, horizon, bond.base_index, projection=arguments.projection
+        index,
+        reference,
+        horizon,
+        bond.base_index,
+        projection=arguments.projection,
+        seasonality=seasonality,
     )
     result["accretion_one_year"] = {
         "total": split.total,
@@ -1059,7 +1070,9 @@ def run_linker(arguments: argparse.Namespace) -> dict[str, object]:
                 "projected": flow.projected,
                 "redemption": flow.redemption,
             }
-            for flow in bond.nominal_cashflows(index, reference, projection=arguments.projection)
+            for flow in bond.nominal_cashflows(
+                index, reference, projection=arguments.projection, seasonality=seasonality
+            )
         ]
     return result
 
@@ -2957,6 +2970,14 @@ def parser() -> argparse.ArgumentParser:
         help="annual inflation for every flow past the published index. Required "
         "rather than defaulted, because it is an assumption about the future "
         "price level and a default of zero would be a silent one.",
+    )
+    linked.add_argument(
+        "--seasonal",
+        action="store_true",
+        help="shape the projection within each year by the monthly pattern "
+        "estimated from the index file, which needs at least thirteen figures. "
+        "The pattern sums to zero over a year, so the annual rate is still "
+        "the one given to --projection.",
     )
     linked.add_argument(
         "--nominal-yield",

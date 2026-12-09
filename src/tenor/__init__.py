@@ -179,6 +179,7 @@ from .hullwhite import (
 )
 from .inflation import (
     DEFAULT_LAG_MONTHS,
+    SEASONAL_SUM_TOLERANCE,
     BadIndex,
     BadLinker,
     IndexAccretion,
@@ -186,6 +187,7 @@ from .inflation import (
     LinkedBond,
     LinkedCashflow,
     ReferenceIndex,
+    Seasonality,
     Unpublished,
     breakeven_from_prices,
     breakeven_inflation,
@@ -359,6 +361,7 @@ __all__ = [
     "INDETERMINACY_LIMIT",
     "MAX_LAG",
     "PREMIUM_TOLERANCE",
+    "SEASONAL_SUM_TOLERANCE",
     "SERIES_LIMIT",
     "STANDARD",
     "VOLATILITY_CEILING",
@@ -496,6 +499,7 @@ __all__ = [
     "Root",
     "RoundedLife",
     "Schedule",
+    "Seasonality",
     "Segment",
     "Settlement",
     "ShiftShape",

@@ -29,7 +29,6 @@ import pkgutil
 import re
 from collections.abc import Callable
 from datetime import date, timedelta
-from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -45,6 +44,7 @@ from tenor import (
     HullWhite,
     Payoff,
     ReferenceIndex,
+    Seasonality,
     bermudan_swaption,
     flat_curve,
 )
@@ -107,28 +107,42 @@ def no_holiday_calendar_is_bundled() -> None:
     assert WEEKENDS_ONLY.holidays == frozenset()
 
 
-def inflation_projects_at_one_rate() -> None:
-    """Past the history, every month grows at the same annualised rate."""
+def inflation_has_no_forward_path() -> None:
+    """Every year of a projection grows at the one annual rate it was given.
+
+    A seasonal pattern may shape the months inside a year and cannot change a
+    year's growth, so the year-on-year rate is measured under one: a forward
+    path, one rate per horizon, would make the years differ. The signature is
+    pinned as well, with ``rate`` a single float, so a term structure arriving
+    as a new argument breaks this too.
+    """
     values: dict[tuple[int, int], float] = {}
     level = 100.0
     for offset in range(36):
-        values[(2022 + offset // 12, offset % 12 + 1)] = level
-        level *= 1.002
+        month = offset % 12 + 1
+        values[(2022 + offset // 12, month)] = level
+        level *= 1.002 + (0.003 if month in (3, 4) else -0.0005)
     index = ReferenceIndex(values)
-    start = index.last_known_date() + timedelta(days=40)
-    days = [start + timedelta(days=30 * k) for k in range(13)]
-    projected = [index.projected(day, rate=0.025) for day in days]
-    for (left, right), (low, high) in zip(pairwise(days), pairwise(projected), strict=True):
-        assert not index.is_known(left)
-        annual = math.exp(math.log(high / low) * 365.0 / (right - left).days) - 1.0
+    shape = Seasonality.estimate(index)
+    assert max(abs(value) for value in shape.adjustments) > 1e-3
+    first = index.last_known_date() + timedelta(days=40)
+    starts = [date(first.year + k, first.month, first.day) for k in range(6)]
+    for start in starts:
+        end = date(start.year + 1, start.month, start.day)
+        growth = index.projected(end, rate=0.025, seasonality=shape) / index.projected(
+            start, rate=0.025, seasonality=shape
+        )
+        annual = math.exp(math.log(growth) * 365.0 / (end - start).days) - 1.0
         assert annual == pytest.approx(0.025, rel=1e-9, abs=0.0)
-    assert parameters(ReferenceIndex.projected) == ("self", "day", "rate", "anchor")
+    signature = inspect.signature(ReferenceIndex.projected)
+    assert tuple(signature.parameters) == ("self", "day", "rate", "anchor", "seasonality")
+    assert signature.parameters["rate"].annotation == "float"
 
 
 GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("Bermudan swaptions are priced on a one-factor tree.", the_bermudan_tree_is_one_factor),
     ("No holiday calendar is bundled.", no_holiday_calendar_is_bundled),
-    ("Inflation is projected at one flat rate.", inflation_projects_at_one_rate),
+    ("Inflation is projected without a forward-implied path.", inflation_has_no_forward_path),
 )
 
 
