@@ -119,8 +119,9 @@ class TestEstimate:
 
     def test_pooling_before_centring_would_have_been_wrong(self) -> None:
         # The naive estimate, written out, on the 19-month history above:
-        # demean every change together, then average by month. It is not the
-        # pattern, which is why the method averages by month first.
+        # demean every change together, then average by month. The months held
+        # twice weigh more in that mean, so the twelve do not sum to zero and
+        # the pattern would carry part of the annual rate.
         truth = pattern().adjustments
         values = seasonal_series(truth, start=(2015, 3), months=19)
         keys = sorted(values)
@@ -134,8 +135,9 @@ class TestEstimate:
             for month in range(1, 13)
         }
         naive = [math.fsum(v) / len(v) for _, v in sorted(pooled.items())]
-        worst = max(abs(got - want) for got, want in zip(naive, truth, strict=True))
-        assert worst > 1e-5
+        assert abs(math.fsum(naive)) > 1e-5
+        with pytest.raises(BadIndex, match="not zero"):
+            Seasonality(tuple(naive))
 
     def test_twelve_figures_are_one_short(self) -> None:
         index = ReferenceIndex(seasonal_series(pattern().adjustments, months=12))

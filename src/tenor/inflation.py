@@ -209,8 +209,10 @@ class Seasonality:
         ends in, each calendar month's changes are averaged, and the twelve
         averages are centred. Averaging per calendar month *before* centring is
         the point: a series that starts in March holds one more March change
-        than December change, and centring the pooled changes instead would let
-        that imbalance leak the trend into the pattern.
+        than December change, and subtracting the mean of all the changes
+        instead would subtract a mean weighted towards the months held twice.
+        The twelve would then not sum to zero, and the pattern would carry a
+        share of the annual rate.
 
         ``years`` keeps only the most recent ``12 * years`` changes, for a
         pattern that has shifted. Every calendar month needs at least one
