@@ -16,6 +16,7 @@ numbers.
 from __future__ import annotations
 
 import json
+import math
 from datetime import date
 from pathlib import Path
 
@@ -636,6 +637,52 @@ def test_the_linker_lists_flows_when_asked(
     # because only one of them is floored.
     last_day = flows[-1]["payment"]
     assert sum(1 for flow in flows if flow["payment"] == last_day) == 2
+
+
+def seasonal_index_text(*, months: int = 44) -> str:
+    """An index file whose December falls and whose spring rises."""
+    adjustments = [0.004, 0.003, 0.003, 0.002, 0.0, -0.001, -0.002, -0.0015, 0.0005,
+                   -0.001, -0.003, -0.0045]
+    lines = []
+    level = 100.0
+    for k in range(months):
+        year, month = 2018 + k // 12, k % 12 + 1
+        if k:
+            level *= math.exp(math.log1p(0.02) / 12.0 + adjustments[month - 1])
+        lines.append(f"{year}-{month:02d}  {level:.6f}")
+    return "\n".join(lines) + "\n"
+
+
+def test_the_linker_shapes_the_projection_when_asked(
+    quote_file: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "seasonal.txt"
+    path.write_text(seasonal_index_text())
+    argv = linker_argv(quote_file, str(path), "--real-yield", "0.005")
+    assert main(["--json", *argv]) == 0
+    flat = json.loads(capsys.readouterr().out)
+    assert "seasonality" not in flat
+    assert main(["--json", *argv, "--seasonal"]) == 0
+    seasonal = json.loads(capsys.readouterr().out)
+    assert len(seasonal["seasonality"]) == 12
+    assert abs(math.fsum(seasonal["seasonality"])) < 1e-15
+    # December is the month the file makes fall.
+    assert min(seasonal["seasonality"]) == seasonal["seasonality"][11]
+    # What is published does not move; what is projected does.
+    assert seasonal["index_ratio"] == flat["index_ratio"]
+    assert seasonal["settlement_amount"] == flat["settlement_amount"]
+    assert seasonal["nominal_present_value"] != flat["nominal_present_value"]
+    assert seasonal["accretion_one_year"]["published"] == flat["accretion_one_year"]["published"]
+
+
+def test_a_seasonal_projection_needs_thirteen_figures(
+    quote_file: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "short.txt"
+    path.write_text(index_text(months=12))
+    argv = linker_argv(quote_file, str(path), "--real-yield", "0.005", "--seasonal")
+    assert main(argv) == 2
+    assert "thirteen" in capsys.readouterr().err
 
 
 def test_the_linker_can_turn_the_floor_off(
