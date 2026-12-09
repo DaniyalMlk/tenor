@@ -685,6 +685,61 @@ def test_a_seasonal_projection_needs_thirteen_figures(
     assert "thirteen" in capsys.readouterr().err
 
 
+def curve_argv(quote_file: str, index_file: str, curve: str, *extra: str) -> list[str]:
+    """The linker arguments with an inflation curve in place of the flat rate."""
+    argv = linker_argv(quote_file, index_file, "--real-yield", "0.005", *extra)
+    at = argv.index("--projection")
+    return [*argv[:at], "--inflation-curve", curve, *argv[at + 2 :]]
+
+
+def test_a_flat_inflation_curve_prices_as_the_flat_rate(
+    quote_file: str, index_file: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--json", *linker_argv(quote_file, index_file, "--real-yield", "0.005")]) == 0
+    flat = json.loads(capsys.readouterr().out)
+    assert main(["--json", *curve_argv(quote_file, index_file, "30:0.02")]) == 0
+    curved = json.loads(capsys.readouterr().out)
+    assert curved["projection"] == [[30.0, 0.02]]
+    assert curved["nominal_present_value"] == pytest.approx(
+        flat["nominal_present_value"], rel=1e-13, abs=0.0
+    )
+
+
+def test_a_sloped_inflation_curve_moves_only_what_is_projected(
+    quote_file: str, index_file: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--json", *curve_argv(quote_file, index_file, "30:0.02")]) == 0
+    flat = json.loads(capsys.readouterr().out)
+    assert main(["--json", *curve_argv(quote_file, index_file, "1:0.04,5:0.03,30:0.02")]) == 0
+    sloped = json.loads(capsys.readouterr().out)
+    assert sloped["settlement_amount"] == flat["settlement_amount"]
+    assert sloped["accretion_one_year"]["published"] == flat["accretion_one_year"]["published"]
+    assert sloped["accretion_one_year"]["projected"] > flat["accretion_one_year"]["projected"]
+    assert sloped["nominal_present_value"] > flat["nominal_present_value"]
+
+
+@pytest.mark.parametrize("curve", ["1-0.02", "1:x", "2:0.02,1:0.02", "0:0.02"])
+def test_a_malformed_inflation_curve_is_a_usage_error(
+    quote_file: str, index_file: str, curve: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        main(curve_argv(quote_file, index_file, curve))
+    assert raised.value.code == 2
+    assert "--inflation-curve" in capsys.readouterr().err
+
+
+def test_a_curve_and_a_rate_are_mutually_exclusive(quote_file: str, index_file: str) -> None:
+    with pytest.raises(SystemExit):
+        main(curve_argv(quote_file, index_file, "30:0.02", "--projection", "0.02"))
+
+
+def test_a_bond_past_the_curve_is_an_error_message(
+    quote_file: str, index_file: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(curve_argv(quote_file, index_file, "1:0.02,5:0.02")) == 2
+    assert "past the last pillar" in capsys.readouterr().err
+
+
 def test_the_linker_can_turn_the_floor_off(
     quote_file: str, index_file: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
