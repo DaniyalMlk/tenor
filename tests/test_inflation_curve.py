@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -191,3 +192,19 @@ class TestLinker:
         assert curved.known_ratio == flat.known_ratio
         assert curved.end_ratio > flat.end_ratio
 
+
+class TestTheFrontPage:
+    """The figures the README quotes for this curve are the curve's own."""
+
+    README = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+
+    def test_the_second_years_forward(self) -> None:
+        figure = f"{CURVE.forward(1.0, 2.0):.6f}"
+        assert figure == "0.025009"
+        assert f"curve.forward(1.0, 2.0)                      # {figure}," in self.README
+        assert "the second year\nruns at 2.50% after a first year at 3.10%" in self.README
+        assert f"{CURVE.forward(1.0, 2.0):.2%}" == "2.50%"
+        assert f"{CURVE.forward(0.0, 1.0):.2%}" == "3.10%"
+
+    def test_the_curve_on_the_page_is_this_one(self) -> None:
+        assert f"curve = InflationCurve({QUOTES!r})" in self.README

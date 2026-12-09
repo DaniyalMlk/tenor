@@ -2129,3 +2129,28 @@ it references, which moves money between payment dates.
 - [x] The known-gaps line now names what is still missing, a forward-implied
       path, and its predicate measures every year of a seasonal projection
       growing at the one rate it was given
+
+## Phase 45 — An inflation curve
+
+Phase 44 shaped a projected year and left its annual rate the same for every
+year, so breakeven quotes at several maturities could not become one path.
+That was the last inflation line in the known gaps.
+
+- [x] `InflationCurve`: zero-coupon inflation rates by horizon, in ACT/365
+      years from the projection's anchor; horizons strictly increasing and
+      positive, rates above -100%, at least one pillar
+- [x] Cumulative log growth interpolated linearly, so every pillar reprices
+      to 1e-14 and the forward rate is flat between pillars to 1e-11; the
+      linear-zero alternative written out in a test, whose one-year forwards
+      between two pillars spread by more than a basis point
+- [x] Refused past the last pillar and before the anchor, through
+      `projected` and through a linker that matures beyond the curve
+- [x] `projected`, `redemption_ratio`, `nominal_cashflows`,
+      `nominal_price_from_curve` and `index_accretion` take a curve wherever
+      they took a rate; a one-pillar curve is the flat projection to 1e-14,
+      and each projected year grows at the curve's own forward
+- [x] A seasonal pattern still cancels over a year on a curved path
+- [x] `tenor linker --inflation-curve YEARS:RATE,...`, exclusive with
+      `--projection`; a malformed curve is a usage error naming the option
+- [x] The known-gaps line on inflation is removed, its predicate failing on
+      the new signature as it was written to
