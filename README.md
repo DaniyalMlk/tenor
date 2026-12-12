@@ -71,7 +71,7 @@ worked example enforces.
 python examples/worked.py     # all eleven sections, non-zero if a figure moves
 ```
 
-Behind them: 2352 tests, run on Python 3.10 through 3.13.
+Behind them: 2352 tests, run on Python 3.10 through 3.14.
 
 ## Installing
 
@@ -2536,7 +2536,7 @@ mypy --strict
 ruff check .
 ```
 
-Continuous integration runs the suite on Python 3.10 through 3.13, type-checks,
+Continuous integration runs the suite on Python 3.10 through 3.14, type-checks,
 lints, and installs the wheel *and* the sdist into separate clean environments to
 confirm each can produce a number — a distribution that imports but cannot compute
 is not a working library, and the two artefacts are built by different code paths,
