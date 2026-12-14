@@ -17,6 +17,14 @@ settles only when both centres are open, so the joint calendar holds every
 holiday of each. Intersecting them — keeping only the days both are closed —
 is the intuitive-sounding mistake and produces a calendar with almost no
 holidays at all.
+
+**A holiday list is only true for the years it was loaded for.** A calendar
+built from three years of dates, asked about the fourth, would otherwise call
+every holiday in it a business day and say nothing. So a calendar may carry the
+span its holidays are complete for, and outside that span it refuses to answer
+rather than guess. A calendar without a span makes no such claim and answers
+for any date, which is right for weekends alone and is how every calendar
+built before spans existed still behaves.
 """
 
 from __future__ import annotations
@@ -56,6 +64,9 @@ class Calendar:
     name: str = "weekends"
     holidays: frozenset[date] = field(default_factory=frozenset)
     weekend: frozenset[int] = field(default_factory=lambda: frozenset({5, 6}))
+    #: First and last dates, inclusive, that ``holidays`` is complete for.
+    #: ``None`` claims nothing and answers for every date.
+    span: tuple[date, date] | None = None
 
     def __post_init__(self) -> None:
         for day in self.weekend:
@@ -68,8 +79,30 @@ class Calendar:
                 f"{self.name}: every day of the week is a weekend, so no date is ever "
                 "a business day and nothing can settle"
             )
+        if self.span is not None:
+            first, last = self.span
+            if last < first:
+                raise ValueError(
+                    f"{self.name}: the span ends {last.isoformat()}, before it "
+                    f"starts {first.isoformat()}"
+                )
+            stray = sorted(day for day in self.holidays if not first <= day <= last)
+            if stray:
+                raise ValueError(
+                    f"{self.name}: {stray[0].isoformat()} is a holiday outside the "
+                    f"span {first.isoformat()} to {last.isoformat()} the holidays "
+                    "are said to cover"
+                )
 
     def is_business_day(self, day: date) -> bool:
+        """Whether ``day`` is open, refusing a date outside the calendar's span."""
+        if self.span is not None and not self.span[0] <= day <= self.span[1]:
+            first, last = self.span
+            raise ValueError(
+                f"{self.name}: holidays are loaded from {first.isoformat()} to "
+                f"{last.isoformat()}, so whether {day.isoformat()} is a business "
+                "day is not known. Build the calendar for a span that reaches it."
+            )
         return day.weekday() not in self.weekend and day not in self.holidays
 
     def joined(self, other: Calendar) -> Calendar:
@@ -79,11 +112,21 @@ class Calendar:
         both open. Intersecting is the intuitive-sounding mistake: it keeps only
         the days *both* are closed and so produces a calendar that is open on
         almost every holiday either centre observes.
+
+        The joint calendar is complete only where both are, so its span is the
+        overlap of the two. Two calendars covering no common date have no
+        joint calendar at all, and that is refused rather than returned empty.
         """
+        name = f"{self.name}+{other.name}"
+        span = _overlap(name, self.span, other.span)
+        holidays = self.holidays | other.holidays
+        if span is not None:
+            holidays = frozenset(day for day in holidays if span[0] <= day <= span[1])
         return Calendar(
-            name=f"{self.name}+{other.name}",
-            holidays=self.holidays | other.holidays,
+            name=name,
+            holidays=holidays,
             weekend=self.weekend | other.weekend,
+            span=span,
         )
 
     def next_business_day(self, day: date) -> date:
@@ -162,14 +205,41 @@ def _stuck(calendar: Calendar, day: date) -> str:
     )
 
 
+def _overlap(
+    name: str, first: tuple[date, date] | None, second: tuple[date, date] | None
+) -> tuple[date, date] | None:
+    if first is None:
+        return second
+    if second is None:
+        return first
+    start, end = max(first[0], second[0]), min(first[1], second[1])
+    if end < start:
+        raise ValueError(
+            f"{name}: one calendar covers {first[0].isoformat()} to "
+            f"{first[1].isoformat()} and the other {second[0].isoformat()} to "
+            f"{second[1].isoformat()}, so there is no date both can answer for"
+        )
+    return start, end
+
+
 def calendar_from(
-    name: str, holidays: Iterable[date], *, weekend: Iterable[int] | None = None
+    name: str,
+    holidays: Iterable[date],
+    *,
+    weekend: Iterable[int] | None = None,
+    span: tuple[date, date] | None = None,
 ) -> Calendar:
-    """Build a calendar from any iterable of dates."""
+    """Build a calendar from any iterable of dates.
+
+    Pass ``span`` when the dates are a complete list for a known stretch of
+    time, so that a question about a date beyond it is refused instead of
+    answered as though nothing were closed.
+    """
     return Calendar(
         name=name,
         holidays=frozenset(holidays),
         weekend=frozenset(weekend) if weekend is not None else frozenset({5, 6}),
+        span=span,
     )
 
 

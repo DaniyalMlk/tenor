@@ -9,7 +9,7 @@ not approximately right, it is answering a different question. This library
 treats every convention as an argument with a name, never a default, and checks
 each one against the published rules rather than against itself.
 
-All forty-five phases in `ROADMAP.md` are built. The first seven are the
+All forty-six phases in `ROADMAP.md` are built. The first seven are the
 foundation: dates, day counts, holiday calendars and payment schedules;
 discount curves, compounding conventions and three interpolation schemes; a
 bootstrapper over deposits, futures and par swaps; bond analytics — price,
@@ -121,6 +121,18 @@ schedule.has_stub          # True — the first period is odd
 schedule.stubs[0].stub     # Stub.SHORT_FIRST
 schedule[0].start          # unadjusted, for accrual
 schedule[0].adjusted_end   # rolled, for payment
+```
+
+A holiday list is only true for the years it was loaded for. Give a calendar
+the span its dates are complete for and it refuses a date beyond it, instead of
+calling every later holiday a business day:
+
+```python
+loaded = calendar_from(
+    "US", [date(2021, 7, 5), date(2021, 11, 25)],
+    span=(date(2021, 1, 1), date(2021, 12, 31)),
+)
+loaded.is_business_day(date(2022, 7, 4))   # ValueError: ... is not known
 ```
 
 ```python

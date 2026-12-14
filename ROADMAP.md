@@ -2154,3 +2154,22 @@ That was the last inflation line in the known gaps.
       `--projection`; a malformed curve is a usage error naming the option
 - [x] The known-gaps line on inflation is removed, its predicate failing on
       the new signature as it was written to
+
+## Phase 46 — The years a calendar is true for
+
+A calendar was a set of dates with no record of which years they were loaded
+for, so a date past the last loaded year answered as an ordinary weekday. The
+module's own error message named holidays loaded for the wrong year as the
+usual misconfiguration, and nothing caught it before it was a wrong date.
+
+- [x] `Calendar.span`: the first and last dates, inclusive, that its holidays
+      are complete for; `None` claims nothing and answers for every date, so
+      every calendar built before this behaves exactly as it did
+- [x] `is_business_day` refuses a date outside the span and names the span it
+      holds, so rolling, business-day counts and a whole schedule refuse with it
+- [x] A span ending before it starts is refused, and so is a holiday outside
+      the span it is said to complete
+- [x] `joined` covers only the overlap of two spans, drops holidays outside
+      it, and refuses two calendars with no common date
+- [x] `calendar_from(..., span=...)`
+
