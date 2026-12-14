@@ -95,6 +95,7 @@ WORDS = {
     "forty-three": 43,
     "forty-four": 44,
     "forty-five": 45,
+    "forty-six": 46,
 }
 
 #: The sentence the count is written in, on the front page.
