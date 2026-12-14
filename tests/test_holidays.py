@@ -297,3 +297,11 @@ def test_a_schedule_rolls_off_a_target_holiday() -> None:
     assert date(2026, 4, 7) in schedule.payment_dates
     assert date(2026, 4, 3) not in schedule.payment_dates
 
+
+def test_the_readme_states_the_reference_sizes_it_was_checked_against() -> None:
+    """A count in prose that nothing recomputes drifts the first time the lists move."""
+    readme = (DATA.parents[1] / "README.md").read_text(encoding="utf-8")
+    target_days = len(quantlib("quantlib_target.txt"))
+    fed_days = len(quantlib("quantlib_federal_reserve.txt"))
+    assert (target_days, fed_days) == (969, 2161)
+    assert f"{target_days} and {fed_days:,} days over two centuries" in readme

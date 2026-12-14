@@ -2173,3 +2173,27 @@ usual misconfiguration, and nothing caught it before it was a wrong date.
       it, and refuses two calendars with no common date
 - [x] `calendar_from(..., span=...)`
 
+## Phase 47 — Two calendars, bundled
+
+Every euro and dollar schedule needed its caller to type holidays in by hand,
+and that was the remaining calendar line in the known gaps. Both calendars are
+rules rather than lists, so they are generated, for the years asked for, and
+carry the span from phase 46.
+
+- [x] `easter_sunday`: the anonymous Gregorian computus, checked on eleven
+      known dates including the earliest and latest possible, and a Sunday
+      between 22 March and 25 April in every year from 1583 to 4099
+- [x] `target(first, last)` and `target_holidays(year)`: the six closing days
+      from 2000, and 1999 and 2001 as TARGET actually closed them
+- [x] `federal_reserve(first, last)` and `federal_reserve_holidays(year)`: the
+      eleven federal holidays, Juneteenth from 2022, a Sunday holiday moved to
+      Monday and a Saturday one not observed
+- [x] Years before the rules are complete, years in the wrong order, and a
+      last year a date cannot roll past, all refused
+- [x] Every closing day equal to QuantLib's, 1999 to 2198 for TARGET and 1986
+      to 2198 for the Federal Reserve, from lists committed under `tests/data`
+- [x] The known-gaps line on calendars removed. Its predicate scanned the
+      package for calendar instances, and calendars built by a function are not
+      instances until called, so it went on passing with both calendars in
+      place; the line came out by hand
+
