@@ -2535,9 +2535,6 @@ is not repeated here.
   takes a Hull-White model and refuses a `G2`, so the rates at different
   exercise dates are as correlated as a single factor makes them, which is
   more than the second factor of `G2` can allow.
-- **No holiday calendar is bundled.** `WEEKENDS_ONLY` is the only calendar the
-  package ships. Real holidays are the caller's to supply through
-  `calendar_from`.
 
 ## Development
 
