@@ -1760,6 +1760,10 @@ CALENDARS: dict[str, Callable[[int, int], Calendar]] = {
 }
 
 
+#: Business days from the trade date to FX spot, for every major pair but a few.
+SPOT_LAG = 2
+
+
 def _bundled(names: Sequence[str], first: int, last: int) -> tuple[Calendar, list[Calendar]]:
     """The named calendars built for ``first`` to ``last``, and their join."""
     if len(set(names)) != len(names):
@@ -1772,6 +1776,17 @@ def _bundled(names: Sequence[str], first: int, last: int) -> tuple[Calendar, lis
     for one in built[1:]:
         joint = joint.joined(one)
     return joint, built
+
+
+def _open_on(calendar: Calendar, day: date, what: str) -> date:
+    """``day``, if ``calendar`` is open on it; otherwise refused, naming the roll."""
+    if not calendar.is_business_day(day):
+        rolled = calendar.adjust(day, Rolling.MODIFIED_FOLLOWING)
+        raise BadInput(
+            f"{what} {day.isoformat()} is not a business day on {calendar.name}; "
+            f"modified following would move it to {rolled.isoformat()}"
+        )
+    return day
 
 
 def run_holidays(arguments: argparse.Namespace) -> dict[str, object]:
@@ -1837,11 +1852,7 @@ def run_fx(arguments: argparse.Namespace) -> dict[str, object]:
         interpolation=arguments.interpolation,
     )
     foreign = build(foreign_arguments).curve
-    spot_day = (
-        _date(arguments, "spot-date")
-        if arguments.spot_date is not None
-        else domestic.reference
-    )
+    given_spot = _date(arguments, "spot-date") if arguments.spot_date is not None else None
 
     observed: list[FxForward] = []
     for entry in arguments.forward or ():
@@ -1856,6 +1867,25 @@ def run_fx(arguments: argparse.Namespace) -> dict[str, object]:
         tenors = [quote.day for quote in observed]
     if not tenors:
         raise ValueError("give --tenor or --forward, or there is nothing to price")
+
+    calendar = WEEKENDS_ONLY
+    if arguments.calendar:
+        # A year past the last date, so neither spot nor the swap's final roll
+        # can step off the end of what was built.
+        latest = max([*tenors, *(quote.day for quote in observed)])
+        calendar, _ = _bundled(
+            arguments.calendar, domestic.reference.year, latest.year + 1
+        )
+        for day in sorted(set(tenors) | {quote.day for quote in observed}):
+            _open_on(calendar, day, "the forward date")
+    if given_spot is not None:
+        spot_day = given_spot
+        if arguments.calendar:
+            _open_on(calendar, given_spot, "--spot-date")
+    elif arguments.calendar:
+        spot_day = calendar.add_business_days(domestic.reference, SPOT_LAG)
+    else:
+        spot_day = domestic.reference
 
     rows: list[dict[str, object]] = []
     for day in sorted(tenors):
@@ -1873,6 +1903,7 @@ def run_fx(arguments: argparse.Namespace) -> dict[str, object]:
         rows.append(row)
 
     payload: dict[str, object] = {
+        "calendar": calendar.name,
         "spot": arguments.spot,
         "spot_date": spot_day,
         "forwards": rows,
@@ -1901,7 +1932,7 @@ def run_fx(arguments: argparse.Namespace) -> dict[str, object]:
             spot_day,
             last,
             Frequency[arguments.swap_frequency.upper()],
-            calendar=WEEKENDS_ONLY,
+            calendar=calendar,
             rolling=Rolling.MODIFIED_FOLLOWING,
         )
         accrual = _basis(arguments.accrual_basis)
@@ -4051,7 +4082,17 @@ def parser() -> argparse.ArgumentParser:
         "--spot-date",
         dest="spot_date",
         default=None,
-        help="settlement of the spot trade, ISO; the reference date if omitted",
+        help="settlement of the spot trade, ISO. If omitted: two business days "
+        "after the reference date on --calendar, or the reference date itself "
+        "without one",
+    )
+    crosscurrency.add_argument(
+        "--calendar",
+        nargs="+",
+        default=None,
+        choices=sorted(CALENDARS),
+        help="the settlement calendar, joined if more than one: sets spot, refuses "
+        "a forward on a closed day and rolls the basis swap. Weekends only if omitted",
     )
     crosscurrency.add_argument(
         "--tenor",
