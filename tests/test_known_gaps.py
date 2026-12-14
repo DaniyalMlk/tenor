@@ -22,9 +22,7 @@ declared surface, so that an addition under any name breaks it.
 
 from __future__ import annotations
 
-import importlib
 import inspect
-import pkgutil
 import re
 from collections.abc import Callable
 from datetime import date
@@ -32,14 +30,11 @@ from pathlib import Path
 
 import pytest
 
-import tenor
 from tenor import (
     G2,
-    WEEKENDS_ONLY,
     BadModel,
     Basis,
     BermudanSwaption,
-    Calendar,
     HullWhite,
     Payoff,
     bermudan_swaption,
@@ -86,27 +81,8 @@ def the_bermudan_tree_is_one_factor() -> None:
     )
 
 
-def no_holiday_calendar_is_bundled() -> None:
-    """Every calendar object anywhere in the package is the weekends-only one.
-
-    Instances are scanned rather than names, so a calendar shipped under any
-    name, in any module, public or not, breaks this.
-    """
-    found = []
-    for info in pkgutil.iter_modules(tenor.__path__):
-        module = importlib.import_module(f"tenor.{info.name}")
-        for name, value in vars(module).items():
-            if isinstance(value, Calendar):
-                found.append((info.name, name, value))
-    assert found, "the scan found no calendar at all, so it is not looking"
-    for where, name, value in found:
-        assert value == WEEKENDS_ONLY, f"tenor.{where}.{name} is a bundled calendar"
-    assert WEEKENDS_ONLY.holidays == frozenset()
-
-
 GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("Bermudan swaptions are priced on a one-factor tree.", the_bermudan_tree_is_one_factor),
-    ("No holiday calendar is bundled.", no_holiday_calendar_is_bundled),
 )
 
 

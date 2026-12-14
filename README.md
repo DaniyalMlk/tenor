@@ -9,7 +9,7 @@ not approximately right, it is answering a different question. This library
 treats every convention as an argument with a name, never a default, and checks
 each one against the published rules rather than against itself.
 
-All forty-six phases in `ROADMAP.md` are built. The first seven are the
+All forty-seven phases in `ROADMAP.md` are built. The first seven are the
 foundation: dates, day counts, holiday calendars and payment schedules;
 discount curves, compounding conventions and three interpolation schemes; a
 bootstrapper over deposits, futures and par swaps; bond analytics — price,
@@ -134,6 +134,26 @@ loaded = calendar_from(
 )
 loaded.is_business_day(date(2022, 7, 4))   # ValueError: ... is not known
 ```
+
+Two calendars are bundled, both generated from their published rules for the
+years asked for: TARGET, for the euro, and the Federal Reserve, for the dollar.
+Each carries the span it was built for. Every closing day of both agrees with
+QuantLib's own implementations from the first year each supports to 2198.
+
+```python
+from tenor import federal_reserve, target
+
+eur_usd = target(2026, 2030).joined(federal_reserve(2026, 2030))
+eur_usd.is_business_day(date(2026, 4, 6))      # False — Easter Monday, TARGET
+eur_usd.is_business_day(date(2026, 11, 26))    # False — Thanksgiving, Fedwire
+federal_reserve(2026, 2026).is_business_day(date(2026, 7, 3))  # True
+```
+
+That last line is the Federal Reserve's own rule: a holiday on a Sunday closes
+the Monday after, and one on a Saturday — 4 July 2026 — closes nothing at all,
+where the federal government would take the Friday. One-off closures, such as
+a national day of mourning, are not rules and are not included; join them on
+with `calendar_from`.
 
 ```python
 from tenor import Basis, Compounding, DiscountCurve, Interpolation
@@ -677,6 +697,22 @@ accident.
 A calendar with no business days at all is refused rather than searched, and a
 run of closures longer than a fortnight is reported as a misconfiguration —
 usually holidays loaded for the wrong year — instead of being looped on forever.
+
+### Bundled calendars are checked against another implementation
+
+`tests/test_holidays.py` compares every weekday TARGET and the Federal Reserve
+close with lists produced by QuantLib, 969 and 2,161 days over two centuries,
+and requires the two sets to be equal rather than close. The lists are written
+by `scripts/quantlib_holidays.py` and committed under `tests/data`, so the check
+runs without QuantLib installed. Beside it the rules are written out as cases
+that can be checked against a diary: a full year of each, the Saturday rule,
+the year Juneteenth began, TARGET's closures in 1999 and 2001, and Easter on
+dates fixed by the computus, including the earliest and latest it can fall.
+Easter is also compared, year by year from 1583 to 4099, with Knuth's epact
+method, a different construction of the same date. That comparison is the only
+check reaching the eighteenth century: a one-character slip in the century
+correction, which moves Easter in the 1700s and in no year since, passed
+every other test here.
 
 ### Schedules are generated backwards, and say where the stub is
 
@@ -2535,9 +2571,6 @@ is not repeated here.
   takes a Hull-White model and refuses a `G2`, so the rates at different
   exercise dates are as correlated as a single factor makes them, which is
   more than the second factor of `G2` can allow.
-- **No holiday calendar is bundled.** `WEEKENDS_ONLY` is the only calendar the
-  package ships. Real holidays are the caller's to supply through
-  `calendar_from`.
 
 ## Development
 
