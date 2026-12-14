@@ -9,7 +9,7 @@ not approximately right, it is answering a different question. This library
 treats every convention as an argument with a name, never a default, and checks
 each one against the published rules rather than against itself.
 
-All forty-eight phases in `ROADMAP.md` are built. The first seven are the
+All forty-nine phases in `ROADMAP.md` are built. The first seven are the
 foundation: dates, day counts, holiday calendars and payment schedules;
 discount curves, compounding conventions and three interpolation schemes; a
 bootstrapper over deposits, futures and par swaps; bond analytics — price,
@@ -2132,6 +2132,7 @@ tenor fx usd.txt --reference 2026-01-15 --basis ACT_365F \
 ```
 
 ```
+calendar: weekends
 spot: 1.1
 spot_date: 2026-01-19
 forwards:
@@ -2173,6 +2174,27 @@ discounting alike over two days — costs **1.47 basis points of implied basis a
 one year** and 0.29 at five, because the error enters divided by the maturity.
 So it is an argument, with the cost of its default measured rather than waved
 at.
+
+### Spot on the calendars it actually settles on
+
+Give `--calendar` and spot is no longer typed in: it is two business days after
+the reference date, counted on every calendar named, and the basis swap rolls
+on the same calendar. A trade on Thursday 2 April 2026, the day before Good
+Friday, settles EUR/USD on Wednesday 8 April — TARGET is shut on Good Friday
+and Easter Monday, the Federal Reserve on neither — where two weekdays would
+have said Monday 6 April, a day the euro leg cannot settle on:
+
+```bash
+tenor fx usd.txt --reference 2026-04-02 --basis ACT_365F \
+    --foreign-quotes eur.txt --spot 1.10 --tenor 2027-04-08 \
+    --calendar target federal-reserve
+```
+
+A spot date or a forward date given by hand that falls on a closed day is
+refused, and the message names the business day modified following would move
+it to. Rolling it quietly would price a different trade under the date that was
+asked for. Without `--calendar` nothing changes: spot is the reference date
+unless given, and the swap rolls on weekends.
 
 ### The par spread comes out of a telescoping identity
 

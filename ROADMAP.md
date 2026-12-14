@@ -2214,3 +2214,21 @@ thing most often looked up without writing code.
       output, its count of date options with the parser's, and its claim
       about which commands take no curve with the parser's reference dates
 
+## Phase 49 — FX spot on a settlement calendar
+
+`tenor fx` took spot from `--spot-date`, or used the reference date, and rolled
+its basis swap on weekends alone. FX spot is where a joint calendar matters
+most, and phase 47's calendars made one available.
+
+- [x] `tenor fx --calendar NAME...`: spot two business days after the
+      reference date on the joined calendar unless `--spot-date` is given; the
+      calendar built from the reference year to a year past the last date
+- [x] A given spot date or forward date on a closed day refused, naming the
+      date modified following would move it to
+- [x] The basis swap rolls on the calendar; a payment date on Thanksgiving 2026
+      moves the par spread, where a weekends-only schedule leaves it exactly
+      equal
+- [x] Without `--calendar` every output is unchanged except for a new
+      `calendar: weekends` line; the computed spot prices exactly as the same
+      spot given by hand
+
