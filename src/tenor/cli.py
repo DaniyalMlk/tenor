@@ -35,7 +35,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date
 from pathlib import Path
 
@@ -50,7 +50,7 @@ from .assetswap import (
 from .bermudan import BermudanSwaption, bermudan_swaption, coterminal_europeans
 from .bond import Accrual, Bond
 from .bootstrap import Bootstrapped, bootstrap
-from .calendar import WEEKENDS_ONLY, Rolling
+from .calendar import WEEKENDS_ONLY, Calendar, Rolling
 from .cms import (
     BadConvexity,
     ConstantMaturity,
@@ -99,6 +99,7 @@ from .g2 import (
     g2_swaption,
     zero_rate_correlation,
 )
+from .holidays import federal_reserve, target
 from .horizon import horizon_return
 from .hullwhite import (
     Calibration,
@@ -1750,6 +1751,58 @@ def run_convexity(arguments: argparse.Namespace) -> dict[str, object]:
         "accrual_basis": accrual_basis.value,
         "contracts": contracts,
     }
+
+
+#: The calendars ``tenor holidays`` can build, by the name typed on the command line.
+CALENDARS: dict[str, Callable[[int, int], Calendar]] = {
+    "target": target,
+    "federal-reserve": federal_reserve,
+}
+
+
+def run_holidays(arguments: argparse.Namespace) -> dict[str, object]:
+    """The closing days of one calendar, or of several joined, and a date rolled on it.
+
+    It reads no quotes file: a calendar is rules and years. Each closing day
+    says which of the joined calendars closes it, because a joint calendar's
+    holiday is a day *either* centre is shut, and which one is the first thing
+    anyone asks of an unexpected closure.
+    """
+    if len(set(arguments.calendar)) != len(arguments.calendar):
+        raise BadInput(
+            f"{' '.join(arguments.calendar)} names a calendar twice; joining a "
+            "calendar with itself changes nothing, so it is probably a typo"
+        )
+    first = arguments.first
+    last = arguments.last if arguments.last is not None else first
+    built = [CALENDARS[name](first, last) for name in arguments.calendar]
+    joint = built[0]
+    for one in built[1:]:
+        joint = joint.joined(one)
+    assert joint.span is not None  # every bundled calendar carries one
+    payload: dict[str, object] = {
+        "calendar": joint.name,
+        "span": {"first": joint.span[0].isoformat(), "last": joint.span[1].isoformat()},
+        "closed": [
+            {
+                "date": day.isoformat(),
+                "weekday": day.strftime("%A"),
+                "closed_by": ", ".join(one.name for one in built if day in one.holidays),
+            }
+            for day in sorted(joint.holidays)
+        ],
+        "closing_days": len(joint.holidays),
+    }
+    if arguments.adjust is not None:
+        day = _date(arguments, "adjust")
+        rolling = Rolling[arguments.rolling]
+        payload["adjusted"] = {
+            "date": day.isoformat(),
+            "business_day": joint.is_business_day(day),
+            "rolling": rolling.value,
+            "rolled_to": joint.adjust(day, rolling).isoformat(),
+        }
+    return payload
 
 
 def run_fx(arguments: argparse.Namespace) -> dict[str, object]:
@@ -4021,6 +4074,47 @@ def parser() -> argparse.ArgumentParser:
         help="day count the spread accrues on, which moves it by over a per cent",
     )
     crosscurrency.set_defaults(run=run_fx)
+
+    calendars = subcommands.add_parser(
+        "holidays",
+        help="the closing days of TARGET, the Federal Reserve, or both",
+        description=(
+            "Lists every weekday a bundled calendar is closed over a range of "
+            "years, generated from its published rules, and names the calendar "
+            "that closes each one. Give two calendars to join them: a trade "
+            "settling in both centres needs both open. --adjust rolls a date on "
+            "the result. The calendar knows only the years asked for, so a date "
+            "outside them is refused rather than called a business day."
+        ),
+    )
+    calendars.add_argument(
+        "calendar",
+        nargs="+",
+        choices=sorted(CALENDARS),
+        help="one calendar, or several to join",
+    )
+    calendars.add_argument(
+        "--first", type=int, required=True, help="the first year to build, as 2026"
+    )
+    calendars.add_argument(
+        "--last",
+        type=int,
+        default=None,
+        help="the last year to build, inclusive; the first year alone if omitted",
+    )
+    calendars.add_argument(
+        "--adjust",
+        default=None,
+        metavar="DATE",
+        help="a date to roll onto a business day, ISO; inside the years built",
+    )
+    calendars.add_argument(
+        "--rolling",
+        default=Rolling.MODIFIED_FOLLOWING.name,
+        choices=[one.name for one in Rolling],
+        help="the convention --adjust rolls by",
+    )
+    calendars.set_defaults(run=run_holidays)
 
     return root
 
