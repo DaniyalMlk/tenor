@@ -708,6 +708,11 @@ runs without QuantLib installed. Beside it the rules are written out as cases
 that can be checked against a diary: a full year of each, the Saturday rule,
 the year Juneteenth began, TARGET's closures in 1999 and 2001, and Easter on
 dates fixed by the computus, including the earliest and latest it can fall.
+Easter is also compared, year by year from 1583 to 4099, with Knuth's epact
+method, a different construction of the same date. That comparison is the only
+check reaching the eighteenth century: a one-character slip in the century
+correction, which moves Easter in the 1700s and in no year since, passed
+every other test here.
 
 ### Schedules are generated backwards, and say where the stub is
 

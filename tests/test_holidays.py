@@ -223,6 +223,35 @@ def test_easter_is_a_sunday_between_22_march_and_25_april() -> None:
         assert date(year, 3, 22) <= easter <= date(year, 4, 25), year
 
 
+def knuth_easter(year: int) -> date:
+    """Easter by the epact, as Knuth gives it in TAOCP volume 1, section 1.3.2.
+
+    A different construction from the one in :func:`easter_sunday` — it finds
+    the paschal full moon through the epact and its two exceptions instead of
+    through Meeus's residues — so agreement over every year is two methods
+    agreeing, not one method agreeing with itself.
+    """
+    golden = year % 19 + 1
+    century = year // 100 + 1
+    skipped = 3 * century // 4 - 12
+    moon = (8 * century + 5) // 25 - 5
+    sunday = 5 * year // 4 - skipped - 10
+    epact = (11 * golden + 20 + moon - skipped) % 30
+    if (epact == 25 and golden > 11) or epact == 24:
+        epact += 1
+    full_moon = 44 - epact
+    if full_moon < 21:
+        full_moon += 30
+    day = full_moon + 7 - (sunday + full_moon) % 7
+    return date(year, 4, day - 31) if day > 31 else date(year, 3, day)
+
+
+def test_easter_agrees_with_the_epact_method_in_every_year() -> None:
+    """Including the centuries no QuantLib list and no known date reaches."""
+    for year in range(1583, 4100):
+        assert easter_sunday(year) == knuth_easter(year), year
+
+
 def test_easter_before_the_gregorian_calendar_is_refused() -> None:
     with pytest.raises(ValueError, match="Gregorian"):
         easter_sunday(1582)

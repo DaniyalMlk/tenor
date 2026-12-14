@@ -2181,8 +2181,9 @@ rules rather than lists, so they are generated, for the years asked for, and
 carry the span from phase 46.
 
 - [x] `easter_sunday`: the anonymous Gregorian computus, checked on eleven
-      known dates including the earliest and latest possible, and a Sunday
-      between 22 March and 25 April in every year from 1583 to 4099
+      known dates including the earliest and latest possible, a Sunday
+      between 22 March and 25 April in every year from 1583 to 4099, and equal
+      to Knuth's epact method in every one of those years
 - [x] `target(first, last)` and `target_holidays(year)`: the six closing days
       from 2000, and 1999 and 2001 as TARGET actually closed them
 - [x] `federal_reserve(first, last)` and `federal_reserve_holidays(year)`: the
