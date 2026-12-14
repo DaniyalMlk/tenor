@@ -1,14 +1,20 @@
-"""The TARGET and Federal Reserve calendars, against their published rules.
+"""The TARGET and Federal Reserve calendars, against QuantLib and the rules.
 
-The rules are written out as cases a reader can check against a diary: a year
-of each calendar in full, the Federal Reserve's Saturday rule, which differs
-from the federal government's, the years Juneteenth and the six-day TARGET rule
-began, and Easter, on dates fixed by the computus.
+The strongest check here is the first: both calendars are compared, closing day
+by closing day, with QuantLib's independent implementations of the same two
+calendars over two centuries. Those lists are committed under ``tests/data``
+by ``scripts/quantlib_holidays.py``, so QuantLib is not needed to run this.
+
+Beside it the rules are written out as cases a reader can check against a
+diary: a year of each calendar in full, the Federal Reserve's Saturday rule,
+which differs from the federal government's, the years Juneteenth and the
+six-day TARGET rule began, and Easter, on dates fixed by the computus.
 """
 
 from __future__ import annotations
 
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -24,6 +30,41 @@ from tenor.holidays import (
     target_holidays,
 )
 from tenor.schedule import Frequency, generate
+
+DATA = Path(__file__).resolve().parent / "data"
+QUANTLIB_LAST_YEAR = 2198
+
+
+def quantlib(name: str) -> frozenset[date]:
+    return frozenset(date.fromisoformat(line) for line in (DATA / name).read_text().split())
+
+
+# -- against QuantLib --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "build", "first"),
+    [
+        ("quantlib_target.txt", target, TARGET_FIRST_YEAR),
+        ("quantlib_federal_reserve.txt", federal_reserve, FEDERAL_RESERVE_FIRST_YEAR),
+    ],
+)
+def test_every_closing_day_agrees_with_quantlib(name: str, build: object, first: int) -> None:
+    reference = quantlib(name)
+    assert callable(build)
+    ours = build(first, QUANTLIB_LAST_YEAR).holidays
+    assert len(reference) > 900, "the reference list is too short to be the whole range"
+    assert min(reference).year == first
+    assert max(reference).year == QUANTLIB_LAST_YEAR
+    assert sorted(reference - ours)[:5] == [], "QuantLib closes on days tenor does not"
+    assert sorted(ours - reference)[:5] == [], "tenor closes on days QuantLib does not"
+
+
+def test_the_reference_lists_hold_only_weekdays() -> None:
+    """Otherwise agreement could hide a weekend holiday on one side only."""
+    for name in ("quantlib_target.txt", "quantlib_federal_reserve.txt"):
+        assert all(day.weekday() < 5 for day in quantlib(name))
+
 
 # -- a year written out ------------------------------------------------------
 
