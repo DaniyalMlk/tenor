@@ -1760,6 +1760,20 @@ CALENDARS: dict[str, Callable[[int, int], Calendar]] = {
 }
 
 
+def _bundled(names: Sequence[str], first: int, last: int) -> tuple[Calendar, list[Calendar]]:
+    """The named calendars built for ``first`` to ``last``, and their join."""
+    if len(set(names)) != len(names):
+        raise BadInput(
+            f"{' '.join(names)} names a calendar twice; joining a "
+            "calendar with itself changes nothing, so it is probably a typo"
+        )
+    built = [CALENDARS[name](first, last) for name in names]
+    joint = built[0]
+    for one in built[1:]:
+        joint = joint.joined(one)
+    return joint, built
+
+
 def run_holidays(arguments: argparse.Namespace) -> dict[str, object]:
     """The closing days of one calendar, or of several joined, and a date rolled on it.
 
@@ -1768,17 +1782,9 @@ def run_holidays(arguments: argparse.Namespace) -> dict[str, object]:
     holiday is a day *either* centre is shut, and which one is the first thing
     anyone asks of an unexpected closure.
     """
-    if len(set(arguments.calendar)) != len(arguments.calendar):
-        raise BadInput(
-            f"{' '.join(arguments.calendar)} names a calendar twice; joining a "
-            "calendar with itself changes nothing, so it is probably a typo"
-        )
     first = arguments.first
     last = arguments.last if arguments.last is not None else first
-    built = [CALENDARS[name](first, last) for name in arguments.calendar]
-    joint = built[0]
-    for one in built[1:]:
-        joint = joint.joined(one)
+    joint, built = _bundled(arguments.calendar, first, last)
     assert joint.span is not None  # every bundled calendar carries one
     payload: dict[str, object] = {
         "calendar": joint.name,
