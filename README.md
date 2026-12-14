@@ -9,7 +9,7 @@ not approximately right, it is answering a different question. This library
 treats every convention as an argument with a name, never a default, and checks
 each one against the published rules rather than against itself.
 
-All forty-seven phases in `ROADMAP.md` are built. The first seven are the
+All forty-eight phases in `ROADMAP.md` are built. The first seven are the
 foundation: dates, day counts, holiday calendars and payment schedules;
 discount curves, compounding conventions and three interpolation schemes; a
 bootstrapper over deposits, futures and par swaps; bond analytics — price,
@@ -357,6 +357,30 @@ accretion_one_year: {'total': 0.01997172, 'published': 0.00143816,
 repricing error, the key rate sum against the total duration, whether the
 lattice reprices the curve — rather than only the numbers.
 
+The bundled calendars have a command of their own, which reads no quotes file.
+Give it two calendars and it joins them, naming the centre that closes each day:
+
+```console
+$ tenor holidays target federal-reserve --first 2026 --adjust 2026-04-03
+calendar: TARGET+Federal Reserve
+span:
+  first: 2026-01-01
+  last: 2026-12-31
+closed:
+  date=2026-01-01  weekday=Thursday  closed_by=TARGET, Federal Reserve
+  date=2026-01-19  weekday=Monday  closed_by=Federal Reserve
+  ...
+  date=2026-04-03  weekday=Friday  closed_by=TARGET
+  date=2026-04-06  weekday=Monday  closed_by=TARGET
+  ...
+closing_days: 13
+adjusted:
+  date: 2026-04-03
+  business_day: False
+  rolling: modified following
+  rolled_to: 2026-04-07
+```
+
 `examples/worked.py` runs the whole library in one pass and exits non-zero if
 any published figure moves.
 
@@ -366,7 +390,7 @@ option it came from. That reads like a small thing and is not: several commands
 take four or five dates, and the standard library's message for a bad one names
 the value without naming the option, so a mistyped `--effective` on a command
 that also takes `--expiry` and `--swap-maturity` told you only that one of the
-three was wrong. All nineteen date options go through one helper, nothing reads
+three was wrong. All twenty date options go through one helper, nothing reads
 a date around it, and the option names in the messages are checked against the
 parser rather than against a list — that string is the part that goes stale.
 
@@ -1231,7 +1255,8 @@ cheapest_to_deliver:
   quote_less_implied: -0.1766122265
 ```
 
-It is the only subcommand that takes no curve. The whole calculation is the
+It is one of two subcommands that take no curve, `holidays` being the other. The
+whole calculation is the
 bond's quoted price, its conversion factor and a money-market financing rate,
 and asking for a file of swap quotes to compute it would be asking for something
 it does not read.

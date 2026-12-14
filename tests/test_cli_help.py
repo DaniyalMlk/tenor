@@ -164,8 +164,25 @@ def long_options(command: argparse.ArgumentParser) -> set[str]:
 
 def test_the_sweep_found_the_date_options() -> None:
     # If the pattern stops matching, every test below passes by sweeping
-    # nothing. Nineteen distinct options read a date at forty-two call sites.
+    # nothing. Twenty distinct options read a date at forty-three call sites.
     assert len(DATE_OPTIONS) >= 15
+
+
+#: Number words the README's count of date options may be written in.
+COUNT_WORDS = {"nineteen": 19, "twenty": 20, "twenty-one": 21, "twenty-two": 22}
+
+
+def test_the_readme_counts_the_date_options_the_parser_has() -> None:
+    """A count in prose that nothing recomputes goes stale with the next option.
+
+    Adding ``--adjust`` to ``holidays`` would have left it one short, with
+    nothing to say so.
+    """
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    found = re.search(r"All ([a-z-]+) date options go through one helper", readme)
+    assert found is not None, "the README no longer states the count in the form read here"
+    assert found.group(1) in COUNT_WORDS, f"unmapped number word {found.group(1)!r}"
+    assert COUNT_WORDS[found.group(1)] == len(DATE_OPTIONS)
 
 
 @pytest.mark.parametrize("option", DATE_OPTIONS)
