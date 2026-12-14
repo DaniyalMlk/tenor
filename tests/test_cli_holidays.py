@@ -8,13 +8,15 @@ date that is not a date, the same calendar twice, and years in the wrong order.
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-from tenor.cli import CALENDARS, main
+from tenor.cli import CALENDARS, main, parser
 from tenor.holidays import federal_reserve_holidays, target_holidays
 
 
@@ -148,3 +150,51 @@ def test_an_unknown_calendar_is_a_usage_error_listing_the_ones_there_are() -> No
     assert finished.returncode == 2
     for name in CALENDARS:
         assert name in finished.stderr
+
+
+def test_the_readme_example_is_what_the_command_prints(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Every line the README shows is printed, in the order shown.
+
+    The page elides with ``...``; what it does show has to be the real output,
+    and in sequence, so a reordered or renamed field fails here.
+    """
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    command = "$ tenor holidays target federal-reserve --first 2026 --adjust 2026-04-03"
+    start = readme.index(command)
+    block = readme[start : readme.index("```", start)].splitlines()[1:]
+    shown = [line for line in block if line.strip() != "..."]
+    assert len(shown) >= 15, "the example block was not found whole"
+    assert (
+        main(["holidays", "target", "federal-reserve", "--first", "2026", "--adjust", "2026-04-03"])
+        == 0
+    )
+    printed = capsys.readouterr().out.splitlines()
+    position = 0
+    for line in shown:
+        assert line in printed[position:], f"not printed after line {position}: {line!r}"
+        position = printed.index(line, position) + 1
+
+
+def test_holidays_and_futures_are_the_only_commands_without_a_curve() -> None:
+    """The README says so; the parser is asked rather than trusted.
+
+    The test is a reference date, not a quotes file: ``fit`` reads bond prices
+    rather than swap quotes, but it builds a curve and needs a reference date to
+    hang it on. ``futures`` and ``holidays`` have no curve, read or built.
+    """
+    root = parser()
+    (choices,) = (
+        action.choices for action in root._actions if isinstance(action, argparse._SubParsersAction)
+    )
+    without = sorted(
+        name
+        for name, command in choices.items()
+        if not any(action.dest == "reference" for action in command._actions)
+    )
+    assert without == ["futures", "holidays"]
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    assert "It is one of two subcommands that take no curve, `holidays` being the other." in (
+        readme
+    )
