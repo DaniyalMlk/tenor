@@ -2198,3 +2198,19 @@ carry the span from phase 46.
       instances until called, so it went on passing with both calendars in
       place; the line came out by hand
 
+## Phase 48 — The calendars from the command line
+
+Phase 47's calendars could only be reached from Python, and a calendar is the
+thing most often looked up without writing code.
+
+- [x] `tenor holidays CALENDAR... --first YEAR [--last YEAR]`: every closing
+      weekday, with the calendar that closes it; two calendars are joined
+- [x] `--adjust DATE --rolling NAME`: whether the date is open and where it
+      rolls, on the joined calendar
+- [x] A year before a calendar's rules, a date or a roll outside the years
+      built, a date that is not one, years in the wrong order and the same
+      calendar twice are each an error naming the problem, exit status 2
+- [x] The README's example is compared line by line with the command's
+      output, its count of date options with the parser's, and its claim
+      about which commands take no curve with the parser's reference dates
+
