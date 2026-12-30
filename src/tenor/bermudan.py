@@ -488,6 +488,52 @@ def short_rate_level(curve: DiscountCurve, model: HullWhite, time: float) -> flo
     )
 
 
+def _time_grid(
+    times: tuple[float, ...], steps_per_year: int
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Node times that include every required time, and each step's length.
+
+    Each gap between consecutive required times is split into whole sub-steps
+    at roughly ``steps_per_year``, so the required times are exact nodes. The
+    second element gives each step's length as the sub-step it was built from,
+    one entry per step; a tree that keys anything on the step length can use it
+    and see every step of one gap as the same step, which differences of node
+    times, unequal in the last place, would not.
+
+    Raises:
+        BadBermudan: If ``steps_per_year`` is not positive or ``times`` is not
+            finite, positive and ascending.
+    """
+    if steps_per_year <= 0:
+        raise BadBermudan(f"steps per year must be positive, got {steps_per_year!r}")
+    if not times:
+        raise BadBermudan("a tree needs at least one required time")
+    previous = 0.0
+    for time in times:
+        if not math.isfinite(time) or time <= previous:
+            raise BadBermudan(
+                f"required times must be finite, positive and ascending, got {times!r}"
+            )
+        previous = time
+    grid = [0.0]
+    lengths: list[float] = []
+    for time in times:
+        base = grid[-1]
+        gap = time - base
+        count = max(1, round(gap * steps_per_year))
+        step = gap / count
+        grid.extend(base + step * k for k in range(1, count))
+        grid.append(time)
+        lengths.extend(step for _ in range(count))
+    # One step past the last required time. The short rate *at* that time is the
+    # shift of the step beginning there, and the last exercise date needs it to
+    # value the swap it would be exercised into. Without the extra step the
+    # final required time would be a node with no step and no shift.
+    grid.append(grid[-1] + (grid[-1] - grid[-2]))
+    lengths.append(lengths[-1])
+    return tuple(grid), tuple(lengths)
+
+
 def build_tree(
     curve: DiscountCurve,
     model: HullWhite,
@@ -516,31 +562,7 @@ def build_tree(
             non-negative.
     """
     _one_factor(model, "build_tree")
-    if steps_per_year <= 0:
-        raise BadBermudan(f"steps per year must be positive, got {steps_per_year!r}")
-    if not times:
-        raise BadBermudan("a tree needs at least one required time")
-    previous = 0.0
-    for time in times:
-        if not math.isfinite(time) or time <= previous:
-            raise BadBermudan(
-                f"required times must be finite, positive and ascending, got {times!r}"
-            )
-        previous = time
-    grid = [0.0]
-    for time in times:
-        base = grid[-1]
-        gap = time - base
-        count = max(1, round(gap * steps_per_year))
-        step = gap / count
-        grid.extend(base + step * k for k in range(1, count))
-        grid.append(time)
-    # One step past the last required time. The short rate *at* that time is the
-    # shift of the step beginning there, and the last exercise date needs it to
-    # value the swap it would be exercised into. Without the extra step the
-    # final required time would be a node with no step and no shift.
-    grid.append(grid[-1] + (grid[-1] - grid[-2]))
-    node_times = tuple(grid)
+    node_times, _ = _time_grid(times, steps_per_year)
     gaps = [later - earlier for earlier, later in pairwise(node_times)]
     variances = [
         -model.sigma**2 * math.expm1(-2.0 * model.a * gap) / (2.0 * model.a)
