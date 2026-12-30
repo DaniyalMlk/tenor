@@ -2058,9 +2058,10 @@ from tenor import G2, g2_bermudan_swaption
 model = G2(a=0.5, sigma=0.008, b=0.05, eta=0.01, rho=-0.7)
 value = g2_bermudan_swaption(curve, model, option, reference)
 
-value.price, value.best_european, value.switch_value
-value.tree.curve_error(curve)   # every grid zero repriced, to floating point
-value.tree.shortfall_mass       # share of a step's mass whose coupling fell short
+value.price           # 0.036658
+value.best_european   # 0.029216 -- the 2029 date, from tenor.g2's integrals
+value.switch_value    # 0.007443 -- 25.5% of the best European, not of the price
+value.tree.shortfall_mass  # 0.0042 -- share of a step's mass the coupling fell short on
 ```
 
 A `G2` with either volatility at zero is a Hull-White model, and the tree then
@@ -2068,6 +2069,20 @@ reproduces `bermudan_swaption` to rounding: the surviving axis is the one-factor
 tree. A single exercise date is checked against `tenor.g2`'s European integrals,
 which share no code with the tree, and equal speeds against the one-factor tree
 at the effective volatility.
+
+### One factor pays more for the same best date
+
+Give Hull-White, at the same `a = 0.05`, the volatility that prices the 2029
+European at G2++'s 0.029216 -- 0.0090 -- and the two models agree on the best
+single date to the last digit and disagree about the rest. The one-factor tree
+prices the seven dates at 0.037728, a switch value of 0.008512 where G2++ has
+0.007443: the dates beyond the best are worth 12.6% less under two factors, at
+each model's default mesh. Across meshes the shares are bands rather than
+points, and the evidence table above quotes both.
+
+Only that one European is matched. The other six are priced by each model's
+own volatility structure, so this compares two calibrated models, not two
+correlations with everything else held fixed.
 
 ## Reading a quote convention back into a model input
 

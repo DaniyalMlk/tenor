@@ -25,12 +25,16 @@ from pathlib import Path
 import pytest
 
 from tenor import (
+    G2,
     Basis,
     BermudanSwaption,
     HullWhite,
     bermudan_swaption,
+    coterminal_europeans,
     flat_curve,
+    g2_bermudan_swaption,
 )
+from tenor.solve import brent
 
 ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
@@ -395,3 +399,55 @@ def test_the_bermudan_percentages_in_the_prose_are_recomputed() -> None:
     # the table rounds them. A table saying 29.3 to 29.4% while the prose says
     # something else is the disagreement this pins.
     assert "29.3 to 29.4% across 24 to 192 steps a year" in text
+
+
+def test_the_two_factor_figures_in_the_prose_are_recomputed() -> None:
+    """The G2++ example's comments and the matched comparison, against the library.
+
+    Like the one-factor percentages above, none of these is printed by the
+    worked example in this form, so each is recomputed here and pinned to the
+    line or sentence that renders it rather than searched for anywhere on the
+    page.
+    """
+    reference = date(2026, 1, 15)
+    curve = flat_curve(reference, date(2046, 1, 15), 0.03, basis=Basis.ACT_365F)
+    option = BermudanSwaption(
+        expiries=tuple(date(year, 1, 15) for year in range(2029, 2036)),
+        maturity=date(2036, 1, 15),
+        strike=0.03,
+    )
+    text = README.read_text()
+    value = g2_bermudan_swaption(
+        curve, G2(a=0.5, sigma=0.008, b=0.05, eta=0.01, rho=-0.7), option, reference
+    )
+    share = value.switch_value / value.best_european
+    best = value.europeans.index(value.best_european)
+    for line in (
+        f"value.price           # {value.price:.6f}",
+        f"value.best_european   # {value.best_european:.6f} -- the "
+        f"{value.steps[best].expiry.year} date, from tenor.g2's integrals",
+        f"value.switch_value    # {value.switch_value:.6f} -- {share:.1%} of the best "
+        "European, not of the price",
+        f"value.tree.shortfall_mass  # {value.tree.shortfall_mass:.4f} -- share of a "
+        "step's mass the coupling fell short on",
+    ):
+        assert line in text, f"the G2++ example does not carry {line!r}"
+
+    sigma = brent(
+        lambda trial: coterminal_europeans(
+            curve, HullWhite(a=0.05, sigma=trial), option, reference
+        )[best]
+        - value.best_european,
+        0.001,
+        0.03,
+    ).value
+    matched = bermudan_swaption(curve, HullWhite(a=0.05, sigma=sigma), option, reference)
+    assert f"{matched.best_european:.6f}" == f"{value.best_european:.6f}"
+    for sentence in (
+        f"prices the {value.steps[best].expiry.year}\nEuropean at G2++'s "
+        f"{value.best_european:.6f} -- {sigma:.4f} --",
+        f"prices the seven dates at {matched.price:.6f}, a switch value of "
+        f"{matched.switch_value:.6f} where G2++ has\n{value.switch_value:.6f}",
+        f"worth {1.0 - value.switch_value / matched.switch_value:.1%} less under two factors",
+    ):
+        assert sentence in text, f"the matched comparison does not say {sentence!r}"
