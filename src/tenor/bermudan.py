@@ -82,11 +82,14 @@ import math
 from dataclasses import dataclass
 from datetime import date
 from itertools import pairwise
+from typing import cast
 
 from .calendar import WEEKENDS_ONLY, Calendar, Rolling
 from .curve import DiscountCurve
 from .daycount import Basis, year_fraction
+from .g2 import G2
 from .hullwhite import (
+    BadModel,
     CouponBondOption,
     Flow,
     HullWhite,
@@ -763,10 +766,19 @@ def bermudan_swaption(
         them, the exercise boundary at each date, and the tree.
 
     Raises:
+        BadModel: If ``model`` is not a :class:`~tenor.hullwhite.HullWhite`;
+            a :class:`~tenor.g2.G2` is refused with the name of the two-factor
+            pricer.
         BadBermudan: If the first exercise date is not after ``reference``, if an
             exercise date is not a fixed-leg boundary, or if the grid cannot
             carry a single state spacing.
     """
+    if isinstance(cast(object, model), G2):
+        raise BadModel(
+            "bermudan_swaption is a one-factor Hull-White calculation and was given "
+            "a G2; tenor.g2tree.g2_bermudan_swaption prices the same instrument on "
+            "a two-factor tree"
+        )
     _one_factor(model, "bermudan_swaption")
     if option.expiries[0] <= reference:
         raise BadBermudan(

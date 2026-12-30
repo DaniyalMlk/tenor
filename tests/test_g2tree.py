@@ -223,6 +223,11 @@ def test_a_one_factor_model_is_refused_by_name() -> None:
         g2_coterminal_europeans(flat(), HullWhite(a=0.1, sigma=0.01), option(), REFERENCE)  # type: ignore[arg-type]
 
 
+def test_the_one_factor_pricer_names_the_two_factor_one() -> None:
+    with pytest.raises(BadModel, match="g2_bermudan_swaption"):
+        bermudan_swaption(flat(), FITTED, option(), REFERENCE)  # type: ignore[arg-type]
+
+
 # -- exact reductions ----------------------------------------------------------
 
 
