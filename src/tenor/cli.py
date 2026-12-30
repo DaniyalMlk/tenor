@@ -70,7 +70,7 @@ from .credit import (
     risky_bond_price,
     triangle_hazard,
 )
-from .curve import Interpolation, OffCurve
+from .curve import DiscountCurve, Interpolation, OffCurve
 from .daycount import Basis, year_fraction
 from .floating import FloatingNote
 from .futures import (
@@ -99,6 +99,7 @@ from .g2 import (
     g2_swaption,
     zero_rate_correlation,
 )
+from .g2tree import g2_bermudan_swaption
 from .holidays import federal_reserve, target
 from .horizon import horizon_return
 from .hullwhite import (
@@ -2303,6 +2304,26 @@ def run_bermudan(arguments: argparse.Namespace) -> dict[str, object]:
     frequency = Frequency[arguments.fixed_frequency.upper()]
     fixed_basis = _basis(arguments.fixed_basis)
     time_basis = _basis(arguments.time_basis)
+    slow = (arguments.slow_mean_reversion, arguments.slow_volatility)
+    if (slow[0] is None) != (slow[1] is None):
+        raise ValueError(
+            "--slow-mean-reversion and --slow-volatility describe one factor and "
+            "come together; give both for G2++, or neither for Hull-White"
+        )
+    two_factor = slow[0] is not None
+    if arguments.correlation is not None and not two_factor:
+        raise ValueError(
+            "--correlation is between two factors; give --slow-mean-reversion and "
+            "--slow-volatility as well, or leave it out for Hull-White"
+        )
+    if arguments.quadrature and two_factor:
+        raise ValueError(
+            "--quadrature prices the Hull-White Europeans a second way; under G2++ "
+            "the Europeans already come from the two-factor integrals"
+        )
+    steps_per_year = arguments.steps_per_year
+    if steps_per_year is None:
+        steps_per_year = 24 if two_factor else 48
     model = HullWhite(a=arguments.mean_reversion, sigma=arguments.volatility)
 
     probe = BermudanSwaption(
@@ -2330,13 +2351,17 @@ def run_bermudan(arguments: argparse.Namespace) -> dict[str, object]:
         frequency=frequency,
         basis=fixed_basis,
     )
+    if two_factor:
+        return _two_factor_bermudan(
+            arguments, curve, option, reference, time_basis, steps_per_year, forward
+        )
     value = bermudan_swaption(
         curve,
         model,
         option,
         reference,
         basis=time_basis,
-        steps_per_year=arguments.steps_per_year,
+        steps_per_year=steps_per_year,
     )
     last = value.steps[-1]
     payload: dict[str, object] = {
@@ -2375,6 +2400,72 @@ def run_bermudan(arguments: argparse.Namespace) -> dict[str, object]:
             coterminal_europeans(curve, model, option, reference, time_basis, Method.QUADRATURE)
         )
     return payload
+
+
+def _two_factor_bermudan(
+    arguments: argparse.Namespace,
+    curve: DiscountCurve,
+    option: BermudanSwaption,
+    reference: date,
+    time_basis: Basis,
+    steps_per_year: int,
+    forward: float,
+) -> dict[str, object]:
+    """The same report under G2++, with the two-factor tree's own diagnostics.
+
+    There is no boundary column: with two factors the exercise boundary is a
+    curve in the plane, not a rate. In its place the lattice reports how much
+    of the model's correlation the coupled branches could not carry, which is
+    zero for a model with no correlation and is the number to read before
+    trusting a price at a strong one.
+    """
+    model = G2(
+        a=arguments.mean_reversion,
+        sigma=arguments.volatility,
+        b=arguments.slow_mean_reversion,
+        eta=arguments.slow_volatility,
+        rho=arguments.correlation if arguments.correlation is not None else 0.0,
+    )
+    value = g2_bermudan_swaption(
+        curve, model, option, reference, basis=time_basis, steps_per_year=steps_per_year
+    )
+    return {
+        "instrument": option.name,
+        "strike": option.strike,
+        "forward_swap_rate": forward,
+        "price": value.price,
+        "best_european": value.best_european,
+        "switch_value": value.switch_value,
+        "switch_share_of_best": value.switch_value / value.best_european
+        if value.best_european
+        else None,
+        "model": {
+            "mean_reversion": model.a,
+            "volatility": model.sigma,
+            "slow_mean_reversion": model.b,
+            "slow_volatility": model.eta,
+            "correlation": model.rho,
+        },
+        "lattice": {
+            "steps": value.tree.steps,
+            "nodes": value.tree.nodes,
+            "spacing": value.tree.spacing_x,
+            "slow_spacing": value.tree.spacing_y,
+            "width": value.tree.width_x,
+            "slow_width": value.tree.width_y,
+            "curve_error": value.tree.curve_error(curve),
+            "correlation_shortfall": value.tree.shortfall,
+            "shortfall_mass": value.tree.shortfall_mass,
+        },
+        "dates": [
+            {
+                "expiry": step.expiry,
+                "european": step.european,
+                "exercised": step.exercised,
+            }
+            for step in value.steps
+        ],
+    }
 
 
 def run_caplets(arguments: argparse.Namespace) -> dict[str, object]:
@@ -3976,7 +4067,9 @@ def parser() -> argparse.ArgumentParser:
             "may be given as the unadjusted anniversary or as the business day "
             "it rolls to. The curve error is an identity and must be zero; the "
             "forward bond error is the scheme's real approximation and is first "
-            "order in the step count."
+            "order in the step count. With --slow-mean-reversion and "
+            "--slow-volatility it prices under G2++ on a two-factor tree instead, "
+            "and reports the share of the correlation its branches could not carry."
         ),
     )
     shared(bermudan)
@@ -4016,11 +4109,33 @@ def parser() -> argparse.ArgumentParser:
         help="the model's sigma, in absolute rate units per root year",
     )
     bermudan.add_argument(
+        "--slow-mean-reversion",
+        dest="slow_mean_reversion",
+        type=float,
+        default=None,
+        help="a second factor's b; with --slow-volatility, prices under G2++ on a "
+        "two-factor tree",
+    )
+    bermudan.add_argument(
+        "--slow-volatility",
+        dest="slow_volatility",
+        type=float,
+        default=None,
+        help="the second factor's eta",
+    )
+    bermudan.add_argument(
+        "--correlation",
+        type=float,
+        default=None,
+        help="rho between the two drivers, strictly inside (-1, 1); 0 if omitted",
+    )
+    bermudan.add_argument(
         "--steps-per-year",
         dest="steps_per_year",
         type=int,
-        default=48,
-        help="step density between exercise dates, which always land on nodes",
+        default=None,
+        help="step density between exercise dates, which always land on nodes; "
+        "48 on the one-factor tree and 24 on the two-factor one",
     )
     bermudan.add_argument(
         "--fixed-frequency",

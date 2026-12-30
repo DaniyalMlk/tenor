@@ -9,7 +9,7 @@ not approximately right, it is answering a different question. This library
 treats every convention as an argument with a name, never a default, and checks
 each one against the published rules rather than against itself.
 
-All fifty-one phases in `ROADMAP.md` are built. The first seven are the
+All fifty-two phases in `ROADMAP.md` are built. The first seven are the
 foundation: dates, day counts, holiday calendars and payment schedules;
 discount curves, compounding conventions and three interpolation schemes; a
 bootstrapper over deposits, futures and par swaps; bond analytics — price,
@@ -75,7 +75,7 @@ worked example enforces.
 python examples/worked.py     # all twelve sections, non-zero if a figure moves
 ```
 
-Behind them: 2631 tests, run on Python 3.10 through 3.14.
+Behind them: 2644 tests, run on Python 3.10 through 3.14.
 
 ## Installing
 
@@ -2064,9 +2064,23 @@ value.switch_value    # 0.007443 -- 25.5% of the best European, not of the price
 value.tree.shortfall_mass  # 0.0042 -- share of a step's mass the coupling fell short on
 ```
 
+On the command line the second factor is two more options and a correlation.
+The lattice block then reports both axes' spacings and caps and the correlation
+shortfall, in place of the boundary column a single factor has:
+
+```bash
+tenor bermudan examples/ois-long.txt --reference 2026-01-15 --basis ACT_365F \
+  --expiry 2031-01-15 2032-01-15 2033-01-15 2034-01-15 \
+  --swap-maturity 2036-01-15 --mean-reversion 0.5 --volatility 0.008 \
+  --slow-mean-reversion 0.05 --slow-volatility 0.01 --correlation -0.7
+```
+
 A `G2` with either volatility at zero is a Hull-White model, and the tree then
-reproduces `bermudan_swaption` to rounding: the surviving axis is the one-factor
-tree. A single exercise date is checked against `tenor.g2`'s European integrals,
+reproduces `bermudan_swaption` to rounding wherever the axis cap lies beyond the
+mass the tree carries, which for a slow factor it does by many deviations. A
+fast factor at a coarse mesh is the exception: at `a = 0.5` the two trees part by
+3.7e-04 relative at 12 steps a year, 8.4e-06 at 24 and 1.1e-09 at 48, while both
+stay inside the band the closed-form European sets. A single exercise date is checked against `tenor.g2`'s European integrals,
 which share no code with the tree, and equal speeds against the one-factor tree
 at the effective volatility.
 
@@ -2671,7 +2685,7 @@ priced on a one-factor tree only, came out when `g2_bermudan_swaption` arrived.
 
 ```bash
 pip install -e ".[dev]"
-pytest          # 2631 tests
+pytest          # 2644 tests
 mypy --strict
 ruff check .
 ```

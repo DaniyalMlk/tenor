@@ -23,7 +23,11 @@ branch is positive only where the drift back from the cap is strong enough --
 the residual ``u = J q - (J - 1)`` must satisfy ``u**2 <= 1 - v`` -- so ``J`` is
 the smallest width for which it holds on every step, and the cap is therefore
 where the moments are still matched exactly. This is Hull and White's
-``0.184 / (a dt)`` with the exact moments in place of the Euler ones.
+``0.184 / (a dt)`` with the exact moments in place of the Euler ones. What the
+cap costs is the tail beyond it: it sits roughly ``0.45 / sqrt(a dt)`` stationary
+deviations out, many for a slow factor and under three for ``a = 0.5`` at
+twelve steps a year, where a G2++ with ``eta = 0`` parts from the uncapped
+one-factor tree by 3.7e-04 relative -- 8.4e-06 at 24 steps, 1.1e-09 at 48.
 
 **Correlation is carried by the coupling, not by a rotation.** The joint branch
 from a pair of nodes is a distribution on nine cells whose two margins are the

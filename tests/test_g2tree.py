@@ -4,7 +4,9 @@
 G2++ model with one volatility at zero *is* a one-factor Hull-White model, so the
 two-factor tree has to reproduce :func:`~tenor.bermudan.bermudan_swaption` --
 not to a tolerance set by the mesh, but to rounding, because the surviving axis
-is built by the same construction on the same grid.
+is built by the same construction on the same grid. The one difference is the
+axis cap, which the one-factor tree does not have; where it cuts into the mass
+the reduction is measured instead, and closes with the mesh.
 
 **Independent.** A Bermudan with one exercise date is a European, which
 :mod:`tenor.g2` prices by integrals that share no code with the tree. With equal
@@ -22,7 +24,12 @@ from datetime import date
 
 import pytest
 
-from tenor.bermudan import BadBermudan, BermudanSwaption, bermudan_swaption
+from tenor.bermudan import (
+    BadBermudan,
+    BermudanSwaption,
+    bermudan_swaption,
+    coterminal_europeans,
+)
 from tenor.curve import DiscountCurve, flat_curve
 from tenor.daycount import Basis
 from tenor.g2 import G2
@@ -248,6 +255,37 @@ def test_without_a_second_volatility_it_is_the_one_factor_tree(
         two = g2_bermudan_swaption(curve, model, instrument, REFERENCE, steps_per_year=24)
         assert two.price == pytest.approx(one.price, rel=1e-13, abs=0.0)
         assert two.tree.shortfall == 0.0
+
+
+def test_a_fast_surviving_factor_is_cut_by_the_cap_and_the_cut_closes_with_the_mesh() -> None:
+    """Where the reduction above stops being exact, and by how much.
+
+    The two-factor axis stops at its cap and the one-factor tree does not. For a
+    slow factor the cap lies many deviations out and the two trees agree to
+    rounding; a fast one at a coarse mesh has its cap inside the mass. Measured
+    at ``a = 0.5``: 3.7e-04, 8.4e-06 and 1.1e-09 relative at 12, 24 and 48 steps
+    a year. Neither tree is the worse for it: both stay inside the band the
+    closed-form European holds them to, and within 2.2e-06 of notional of each
+    other at the coarsest mesh.
+    """
+    curve = flat()
+    model = HullWhite(a=0.5, sigma=0.008)
+    instrument = option(expiries=(date(2029, 1, 15),), maturity=date(2036, 1, 15))
+    exact = coterminal_europeans(curve, model, instrument, REFERENCE)[0]
+    gaps = []
+    for density in (12, 24, 48):
+        one = bermudan_swaption(curve, model, instrument, REFERENCE, steps_per_year=density)
+        two = g2_bermudan_swaption(
+            curve, G2(a=0.5, sigma=0.008, b=0.3, eta=0.0), instrument, REFERENCE,
+            steps_per_year=density,
+        )
+        gaps.append(abs(two.price / one.price - 1.0))
+        assert abs(one.price - exact) < 5e-5
+        assert abs(two.price - exact) < 5e-5
+        assert abs(two.price - one.price) < 5e-6
+    assert gaps[0] > gaps[1] > gaps[2]
+    assert gaps[0] > 1e-4
+    assert gaps[2] < 1e-8
 
 
 def test_without_any_volatility_it_is_the_best_discounted_intrinsic() -> None:
