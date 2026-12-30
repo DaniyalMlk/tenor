@@ -68,7 +68,7 @@ true where it was measured. The bound is the claim, and it is the bound the
 worked example enforces.
 
 ```bash
-python examples/worked.py     # all eleven sections, non-zero if a figure moves
+python examples/worked.py     # all twelve sections, non-zero if a figure moves
 ```
 
 Behind them: 2352 tests, run on Python 3.10 through 3.14.

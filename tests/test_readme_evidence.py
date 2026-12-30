@@ -220,7 +220,7 @@ def test_the_sections_are_numbered_without_a_gap(worked_output: str) -> None:
     # "eight" appears elsewhere in the README, so it could no longer fail.
     words = {
         1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six",
-        7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven",
+        7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven", 12: "twelve",
     }
     expected = f"all {words[len(numbers)]} sections"
     assert expected in README.read_text(), (

@@ -52,6 +52,7 @@ from tenor import (
     delivery_switch,
     fit_fast_volatility,
     flat_curve,
+    g2_bermudan_swaption,
     g2_swaption,
     ho_lee_convexity,
     instrument_risk,
@@ -68,6 +69,7 @@ from tenor import (
     year_fraction,
 )
 from tenor.credit import risky_bond_price
+from tenor.solve import brent
 from tenor.spread import i_spread, z_spread
 
 REFERENCE = date(2021, 1, 5)
@@ -935,6 +937,108 @@ check(
     0.0,
     0.0,
 )
+
+
+# -- 12. The same Bermudan under two factors ----------------------------------
+
+rule("12. The same Bermudan under two factors")
+
+print(
+    """
+  Section 10's instrument again, now under G2++ on a two-dimensional tree. The
+  references are the ones section 10 used, carried across a model: a G2++ with
+  one volatility at zero is Hull-White, so the two-factor tree has to return
+  section 10's tree to rounding, and a one-date Bermudan has to return the
+  European the two-factor integrals of section 11 price with no tree at all.
+
+  Then what the second factor does to the instrument. A Hull-White model is
+  matched: its volatility fitted so that its best co-terminal European equals
+  G2++'s, at section 10's mean reversion, and the two
+  switch shares are compared: the same best single date, priced the same, and
+  the extra dates worth different amounts. Only that one European is matched,
+  so the comparison is between two calibrated models, not between two
+  correlations with everything else held.
+"""
+)
+
+TWO_FACTOR = G2(a=0.5, sigma=0.008, b=0.05, eta=0.01, rho=-0.7)
+#: Three meshes for the band. Coarser than section 10's, because a step costs
+#: the product of two widths.
+TWO_FACTOR_MESHES = (16, 24, 32)
+
+ONE_AS_TWO = g2_bermudan_swaption(
+    BERMUDAN_CURVE,
+    G2(a=0.05, sigma=0.01, b=0.5, eta=0.0),
+    SEVEN_DATES,
+    BERMUDAN_REFERENCE,
+    steps_per_year=48,
+)
+check(
+    "G2++ with eta = 0, against the Hull-White tree",
+    abs(ONE_AS_TWO.price / BERMUDAN.price - 1.0),
+    0.0,
+    1e-12,
+)
+
+TWO_REDUCTION = []
+for steps in TWO_FACTOR_MESHES:
+    priced = g2_bermudan_swaption(
+        BERMUDAN_CURVE, TWO_FACTOR, ONE_DATE, BERMUDAN_REFERENCE, steps_per_year=steps
+    )
+    TWO_REDUCTION.append(abs(priced.price - priced.best_european) / priced.best_european)
+check(
+    "G2++ one date, tree against integral, worst mesh",
+    max(TWO_REDUCTION),
+    0.0001063431,
+    1e-7,
+)
+
+G2_BERMUDAN = g2_bermudan_swaption(
+    BERMUDAN_CURVE, TWO_FACTOR, SEVEN_DATES, BERMUDAN_REFERENCE
+)
+check(
+    "G2++ grid zeros repriced, worst", G2_BERMUDAN.tree.curve_error(BERMUDAN_CURVE), 0.0, 1e-14
+)
+check("G2++ Bermudan price, 24 steps a year", G2_BERMUDAN.price, 0.0366582541, 1e-8)
+check("best co-terminal European under G2++", G2_BERMUDAN.best_european, 0.0292155150, 1e-8)
+check(
+    "share of a step's mass the coupling fell short on",
+    G2_BERMUDAN.tree.shortfall_mass,
+    0.0042123035,
+    1e-6,
+)
+
+TWO_SHARES = []
+for steps in TWO_FACTOR_MESHES:
+    priced = g2_bermudan_swaption(
+        BERMUDAN_CURVE, TWO_FACTOR, SEVEN_DATES, BERMUDAN_REFERENCE, steps_per_year=steps
+    )
+    TWO_SHARES.append(priced.switch_value / priced.best_european)
+check("G2++ switch share, lowest mesh", min(TWO_SHARES), 0.2545853048, 1e-8)
+check("G2++ switch share, highest mesh", max(TWO_SHARES), 0.2551957241, 1e-8)
+
+BEST = G2_BERMUDAN.europeans.index(G2_BERMUDAN.best_european)
+MATCHED = brent(
+    lambda sigma: coterminal_europeans(
+        BERMUDAN_CURVE, HullWhite(a=0.05, sigma=sigma), SEVEN_DATES, BERMUDAN_REFERENCE
+    )[BEST]
+    - G2_BERMUDAN.best_european,
+    0.001,
+    0.03,
+).value
+MATCHED_SHARES = []
+for steps in MESHES:
+    priced = bermudan_swaption(
+        BERMUDAN_CURVE,
+        HullWhite(a=0.05, sigma=MATCHED),
+        SEVEN_DATES,
+        BERMUDAN_REFERENCE,
+        steps_per_year=steps,
+    )
+    MATCHED_SHARES.append(priced.switch_value / priced.best_european)
+check("matched Hull-White volatility", MATCHED, 0.0089994031, 1e-9)
+check("matched Hull-White switch share, lowest mesh", min(MATCHED_SHARES), 0.2909842630, 1e-8)
+check("matched Hull-White switch share, highest mesh", max(MATCHED_SHARES), 0.2919544387, 1e-8)
 
 
 # -- done ---------------------------------------------------------------------
