@@ -2232,3 +2232,40 @@ most, and phase 47's calendars made one available.
       `calendar: weekends` line; the computed spot prices exactly as the same
       spot given by hand
 
+
+## Phase 50 — Bermudan swaptions under two factors
+
+Phase 19's Bermudan pricer took a Hull-White model and refused phase 39's
+`G2`, so the swap rates at a Bermudan's exercise dates were as correlated as
+one factor makes them. It was the last line on the README's known-gaps list.
+
+- [x] `build_g2_tree`: one axis per factor, each built as the one-factor tree
+      is, from the exact Ornstein-Uhlenbeck moments with each node branching
+      around its own conditional mean, on the same time grid
+- [x] Each axis capped at the narrowest width where the branch back from the
+      edge is still positive, `(1 - J (1 - q))**2 <= 1 - v` on every step, so
+      the moments stay exact at the cap; one node narrower is shown to fail
+- [x] The joint branch is the product of the two branches mixed with their
+      comonotone or antimonotone coupling, which keeps both margins, cannot go
+      negative, and reaches the conditional covariance exactly when the
+      margins allow it
+- [x] Where they do not -- two branches whose residual drifts are half a
+      spacing apart cannot be correlated beyond 0.625 -- the extreme coupling
+      is used and `shortfall` and `shortfall_mass` say how far and on how much
+      mass: 0.38% of a step's mass at `rho = -0.7`, 24 steps a year
+- [x] Forward induction fits one shift per step; every grid zero reprices
+      inside 1e-14
+- [x] `g2_bermudan_swaption` and `g2_coterminal_europeans`, taking the same
+      `BermudanSwaption` as the one-factor pricer; the Europeans come from the
+      integrals behind `g2_swaption`
+- [x] Either volatility at zero reproduces `bermudan_swaption` to 1e-13
+      relative, payer and receiver, flat and sloped curves
+- [x] One exercise date inside 5e-5 of notional of the closed-form European
+      over 16 to 24 steps a year, at `rho` of -0.7, 0 and 0.7; worst measured
+      4.6e-5 over 16 to 28 steps on three curves
+- [x] Equal speeds inside 5e-5 of the one-factor tree at the effective
+      volatility and 96 steps a year
+- [x] `bermudan_swaption` given a `G2` names the two-factor pricer
+- [x] The known-gaps line removed by hand. Its predicate still held: it called
+      `bermudan_swaption` and the refusal is still there, because the case is
+      priced by a new function rather than by the old one
