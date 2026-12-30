@@ -150,6 +150,10 @@ from .g2 import (
     simulate_factors,
     zero_rate_correlation,
 )
+from .g2tree import (
+    G2Tree,
+    build_g2_tree,
+)
 from .holidays import (
     FEDERAL_RESERVE_FIRST_YEAR,
     JUNETEENTH_FIRST_YEAR,
@@ -467,6 +471,7 @@ __all__ = [
     "Future",
     "FxForward",
     "G2Swaption",
+    "G2Tree",
     "HazardPillar",
     "HorizonReturn",
     "HullWhite",
@@ -553,6 +558,7 @@ __all__ = [
     "breakeven_inflation",
     "brent",
     "buckets_from",
+    "build_g2_tree",
     "build_tree",
     "bumped",
     "business_days",
