@@ -22,24 +22,11 @@ declared surface, so that an addition under any name breaks it.
 
 from __future__ import annotations
 
-import inspect
 import re
 from collections.abc import Callable
-from datetime import date
 from pathlib import Path
 
 import pytest
-
-from tenor import (
-    G2,
-    BadModel,
-    Basis,
-    BermudanSwaption,
-    HullWhite,
-    Payoff,
-    bermudan_swaption,
-    flat_curve,
-)
 
 README = Path(__file__).resolve().parent.parent / "README.md"
 
@@ -47,43 +34,16 @@ README = Path(__file__).resolve().parent.parent / "README.md"
 SECTION = "## Known gaps"
 NEXT_SECTION = "## Development"
 
-REFERENCE = date(2026, 1, 15)
-CURVE = flat_curve(REFERENCE, date(2046, 1, 15), 0.03, basis=Basis.ACT_365F)
-TWO_FACTOR = G2(a=0.05, sigma=0.01, b=0.5, eta=0.008, rho=-0.7)
-
-
-def parameters(function: Callable[..., object]) -> tuple[str, ...]:
-    return tuple(inspect.signature(function).parameters)
-
-
 # --- one predicate per line of the list ----------------------------------- #
 
-
-def the_bermudan_tree_is_one_factor() -> None:
-    """The same option prices under Hull-White and is refused under G2++."""
-    option = BermudanSwaption(
-        expiries=tuple(date(year, 1, 15) for year in range(2029, 2036)),
-        maturity=date(2036, 1, 15),
-        strike=0.03,
-        payoff=Payoff.PAYER,
-    )
-    value = bermudan_swaption(CURVE, HullWhite(a=0.05, sigma=0.01), option, REFERENCE)
-    assert value.price > 0.0
-    with pytest.raises(BadModel, match="one-factor"):
-        bermudan_swaption(CURVE, TWO_FACTOR, option, REFERENCE)  # type: ignore[arg-type]
-    assert parameters(bermudan_swaption) == (
-        "curve",
-        "model",
-        "option",
-        "reference",
-        "basis",
-        "steps_per_year",
-    )
-
-
-GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
-    ("Bermudan swaptions are priced on a one-factor tree.", the_bermudan_tree_is_one_factor),
-)
+#: Empty since the last line came out. The Bermudan line's predicate called
+#: ``bermudan_swaption`` with a ``G2`` and expected a refusal, and it still held
+#: when the two-factor pricer arrived, because that pricer is a new function
+#: rather than a new behaviour of the old one: the refusal stayed and now names
+#: the function that prices the case. A predicate that calls one entry point
+#: cannot see the gap closing through another, so the line was taken out by
+#: hand, and that is the lesson kept here rather than the predicate.
+GAPS: tuple[tuple[str, Callable[[], None]], ...] = ()
 
 
 def gaps_section() -> str:

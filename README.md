@@ -9,7 +9,7 @@ not approximately right, it is answering a different question. This library
 treats every convention as an argument with a name, never a default, and checks
 each one against the published rules rather than against itself.
 
-All forty-nine phases in `ROADMAP.md` are built. The first seven are the
+All fifty phases in `ROADMAP.md` are built. The first seven are the
 foundation: dates, day counts, holiday calendars and payment schedules;
 discount curves, compounding conventions and three interpolation schemes; a
 bootstrapper over deposits, futures and par swaps; bond analytics — price,
@@ -2034,6 +2034,37 @@ tenor bermudan ois.txt --reference 2026-01-15 --basis ACT_365F \
   --swap-maturity 2036-01-15 --mean-reversion 0.05 --volatility 0.01
 ```
 
+### The same instrument under two factors
+
+`bermudan_swaption` takes a Hull-White model, and with one factor the swap rates
+at different exercise dates move together more than any curve does.
+`g2_bermudan_swaption` takes the same `BermudanSwaption` and a `G2`, and rolls it
+back on a two-dimensional tree: each factor on its own axis, built as the
+one-factor tree is, and the correlation carried by the joint branch from each
+pair of nodes. That branch mixes the product of the two axes' branches with
+their rank-order pairing, so both margins keep their exact moments, no
+probability can go negative, and the conditional covariance is hit exactly
+wherever three-point branches can carry it. Where they cannot, the tree reports
+the largest shortfall and the share of mass it sits on as `shortfall` and
+`shortfall_mass` rather than hiding it.
+
+```python
+from tenor import G2, g2_bermudan_swaption
+
+model = G2(a=0.5, sigma=0.008, b=0.05, eta=0.01, rho=-0.7)
+value = g2_bermudan_swaption(curve, model, option, reference)
+
+value.price, value.best_european, value.switch_value
+value.tree.curve_error(curve)   # every grid zero repriced, to floating point
+value.tree.shortfall_mass       # share of a step's mass whose coupling fell short
+```
+
+A `G2` with either volatility at zero is a Hull-White model, and the tree then
+reproduces `bermudan_swaption` to rounding: the surviving axis is the one-factor
+tree. A single exercise date is checked against `tenor.g2`'s European integrals,
+which share no code with the tree, and equal speeds against the one-factor tree
+at the effective volatility.
+
 ## Reading a quote convention back into a model input
 
 `Cap.value` takes one volatility for the whole strip, which is how a cap is
@@ -2614,10 +2645,8 @@ the gap is closed, so a line cannot outlive the gap it describes. What the
 package refuses on purpose is documented beside the behaviour it protects and
 is not repeated here.
 
-- **Bermudan swaptions are priced on a one-factor tree.** `bermudan_swaption`
-  takes a Hull-White model and refuses a `G2`, so the rates at different
-  exercise dates are as correlated as a single factor makes them, which is
-  more than the second factor of `G2` can allow.
+Nothing is listed at present. The last line, that Bermudan swaptions were
+priced on a one-factor tree only, came out when `g2_bermudan_swaption` arrived.
 
 ## Development
 
