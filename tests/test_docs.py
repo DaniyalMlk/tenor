@@ -251,11 +251,11 @@ def test_the_reference_probe_finds_the_references_that_are_there(roadmap: str) -
 
     Both reference tests pass vacuously if the pattern stops matching, and a
     gate that passes because it found nothing to check is worse than no gate.
-    The roadmap has twenty-two prose references, two of them in one compound
-    sentence, so twenty-three (written in, named) pairs come out.
+    The roadmap has twenty-three prose references, two of them in one compound
+    sentence, so twenty-four (written in, named) pairs come out.
     """
     found = cross_references(roadmap)
-    assert len(found) == 23, f"expected 23 reference pairs, found {len(found)}: {found}"
+    assert len(found) == 24, f"expected 24 reference pairs, found {len(found)}: {found}"
     assert {(35, 32), (35, 8)} <= set(found), "phase 35's two references are missing"
     assert (37, 36) in found, "phase 37's reference to phase 36 is missing"
     assert (39, 17) in found, "phase 39's reference to phase 17 is missing"
@@ -268,6 +268,7 @@ def test_the_reference_probe_finds_the_references_that_are_there(roadmap: str) -
     assert (48, 47) in found, "phase 48's reference to phase 47 is missing"
     assert (49, 47) in found, "phase 49's reference to phase 47 is missing"
     assert {(50, 19), (50, 39)} <= set(found), "phase 50's two references are missing"
+    assert (51, 50) in found, "phase 51's reference to phase 50 is missing"
     assert (17, 16) in found, (
         "the 'Phase 16 is a real model' reference, written in phase 17, is missing"
     )
