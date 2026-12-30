@@ -22,14 +22,24 @@ from datetime import date
 
 import pytest
 
-from tenor.bermudan import BadBermudan
+from tenor.bermudan import BadBermudan, BermudanSwaption, bermudan_swaption
 from tenor.curve import DiscountCurve, flat_curve
 from tenor.daycount import Basis
 from tenor.g2 import G2
-from tenor.g2tree import _axis, _couple, build_g2_tree
+from tenor.g2tree import (
+    G2BermudanValue,
+    _axis,
+    _couple,
+    build_g2_tree,
+    g2_bermudan_swaption,
+    g2_coterminal_europeans,
+)
 from tenor.hullwhite import BadModel, HullWhite
+from tenor.options import Payoff
 
 REFERENCE = date(2026, 1, 15)
+MATURITY = date(2031, 1, 15)
+ANNUAL = tuple(date(year, 1, 15) for year in range(2027, 2031))
 
 #: An ordinary fitted shape: a fast factor, a slow one, drivers anti-correlated.
 FITTED = G2(a=0.5, sigma=0.008, b=0.05, eta=0.01, rho=-0.7)
@@ -48,6 +58,17 @@ def sloped() -> DiscountCurve:
 
 
 CURVES = {"flat": flat, "sloped": sloped}
+
+
+def option(
+    expiries: tuple[date, ...] = ANNUAL,
+    payoff: Payoff = Payoff.PAYER,
+    maturity: date = MATURITY,
+    strike: float = 0.03,
+) -> BermudanSwaption:
+    return BermudanSwaption(
+        expiries=expiries, maturity=maturity, strike=strike, payoff=payoff
+    )
 
 
 # -- the axes and the coupling -------------------------------------------------
@@ -196,3 +217,145 @@ def test_the_grid_requirements_are_those_of_the_one_factor_tree() -> None:
 def test_a_one_factor_model_is_refused_by_name() -> None:
     with pytest.raises(BadModel, match="two-factor"):
         build_g2_tree(flat(), HullWhite(a=0.1, sigma=0.01), (1.0,), 12)  # type: ignore[arg-type]
+    with pytest.raises(BadModel, match="two-factor"):
+        g2_bermudan_swaption(flat(), HullWhite(a=0.1, sigma=0.01), option(), REFERENCE)  # type: ignore[arg-type]
+    with pytest.raises(BadModel, match="two-factor"):
+        g2_coterminal_europeans(flat(), HullWhite(a=0.1, sigma=0.01), option(), REFERENCE)  # type: ignore[arg-type]
+
+
+# -- exact reductions ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(CURVES))
+@pytest.mark.parametrize("payoff", list(Payoff))
+def test_without_a_second_volatility_it_is_the_one_factor_tree(
+    name: str, payoff: Payoff
+) -> None:
+    curve = CURVES[name]()
+    instrument = option(payoff=payoff)
+    one = bermudan_swaption(
+        curve, HullWhite(a=0.1, sigma=0.01), instrument, REFERENCE, steps_per_year=24
+    )
+    for model in (
+        G2(a=0.1, sigma=0.01, b=0.7, eta=0.0, rho=0.3),
+        G2(a=0.7, sigma=0.0, b=0.1, eta=0.01, rho=-0.3),
+    ):
+        two = g2_bermudan_swaption(curve, model, instrument, REFERENCE, steps_per_year=24)
+        assert two.price == pytest.approx(one.price, rel=1e-13, abs=0.0)
+        assert two.tree.shortfall == 0.0
+
+
+def test_without_any_volatility_it_is_the_best_discounted_intrinsic() -> None:
+    curve = sloped()
+    instrument = option(strike=0.02, payoff=Payoff.PAYER)
+    value = g2_bermudan_swaption(
+        curve, G2(a=0.3, sigma=0.0, b=0.1, eta=0.0), instrument, REFERENCE
+    )
+    assert value.tree.nodes == len(value.tree.times)
+    assert value.price == pytest.approx(value.best_european, rel=1e-12, abs=0.0)
+
+
+# -- independent routes --------------------------------------------------------
+
+
+def band_error(
+    curve: DiscountCurve,
+    model: G2,
+    instrument: BermudanSwaption,
+    densities: tuple[int, ...],
+) -> float:
+    """Worst absolute error against the closed-form European over a band of meshes."""
+    worst = 0.0
+    for density in densities:
+        value = g2_bermudan_swaption(
+            curve, model, instrument, REFERENCE, steps_per_year=density
+        )
+        worst = max(worst, abs(value.price - value.europeans[0]))
+    return worst
+
+
+@pytest.mark.parametrize("rho", [-0.7, 0.0, 0.7])
+@pytest.mark.parametrize("payoff", list(Payoff))
+def test_one_exercise_date_is_the_european(rho: float, payoff: Payoff) -> None:
+    """Measured worst 4.6e-05 of notional over 16-28 steps a year, three curves.
+
+    Into a five-year swap from five years out, payer and receiver, at
+    ``rho`` of -0.7, 0 and 0.7. The same tolerance the one-factor tree is held
+    to, at a coarser mesh.
+    """
+    model = G2(a=0.5, sigma=0.008, b=0.05, eta=0.01, rho=rho)
+    instrument = option(
+        expiries=(date(2031, 1, 15),), payoff=payoff, maturity=date(2036, 1, 15)
+    )
+    assert band_error(flat(), model, instrument, (16, 24)) < 5e-5
+
+
+@pytest.mark.parametrize(("rho", "payoff"), [(-0.6, Payoff.RECEIVER), (0.6, Payoff.PAYER)])
+def test_equal_speeds_are_hull_white_at_the_effective_volatility(
+    rho: float, payoff: Payoff
+) -> None:
+    """Against the one-factor tree at 96 steps a year, on seven annual dates.
+
+    Measured within 2.8e-05 of notional at 16 and 24 steps a year, over three
+    curves and both payoffs.
+    """
+    curve = flat()
+    model = G2(a=0.1, sigma=0.006, b=0.1, eta=0.007, rho=rho)
+    instrument = option(
+        expiries=tuple(date(year, 1, 15) for year in range(2029, 2036)),
+        payoff=payoff,
+        maturity=date(2036, 1, 15),
+    )
+    one = bermudan_swaption(
+        curve,
+        HullWhite(a=0.1, sigma=model.effective_volatility),
+        instrument,
+        REFERENCE,
+        steps_per_year=96,
+    )
+    two = g2_bermudan_swaption(curve, model, instrument, REFERENCE, steps_per_year=16)
+    assert abs(two.price - one.price) < 5e-5
+
+
+# -- the instrument ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("payoff", list(Payoff))
+def test_a_bermudan_beats_every_european(payoff: Payoff) -> None:
+    value = g2_bermudan_swaption(sloped(), FITTED, option(payoff=payoff), REFERENCE)
+    assert isinstance(value, G2BermudanValue)
+    assert value.switch_value > 0.0
+    assert all(value.price > european for european in value.europeans)
+    assert value.europeans == g2_coterminal_europeans(
+        sloped(), FITTED, option(payoff=payoff), REFERENCE
+    )
+
+
+def test_exercise_dates_are_nodes_and_shares_are_probabilities() -> None:
+    value = g2_bermudan_swaption(flat(), FITTED, option(), REFERENCE)
+    shares = [step.exercised for step in value.steps]
+    assert all(0.0 <= share <= 1.0 for share in shares)
+    assert shares[-1] > shares[0]
+    for step in value.steps:
+        assert value.tree.times[step.step] == step.time
+    # 15 January 2028 is a Saturday: the right is taken on the Monday.
+    assert [step.expiry for step in value.steps] == [
+        date(2027, 1, 15), date(2028, 1, 17), date(2029, 1, 15), date(2030, 1, 15)
+    ]
+
+
+def test_correlation_moves_the_bermudan() -> None:
+    """The second factor is not decoration: the same Europeans' model, three rhos."""
+    prices = [
+        g2_bermudan_swaption(
+            flat(), G2(a=0.5, sigma=0.008, b=0.05, eta=0.01, rho=rho), option(), REFERENCE,
+            steps_per_year=12,
+        ).price
+        for rho in (-0.7, 0.0, 0.7)
+    ]
+    assert prices[0] < prices[1] < prices[2]
+
+
+def test_an_expiry_on_or_before_the_valuation_date_is_a_decision() -> None:
+    with pytest.raises(BadBermudan, match="decision"):
+        g2_bermudan_swaption(flat(), FITTED, option(), date(2027, 1, 15))

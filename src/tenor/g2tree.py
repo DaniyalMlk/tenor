@@ -62,19 +62,28 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from datetime import date
 
 from .bermudan import (
     _VARIANCE_CEILING,
     _VARIANCE_FLOOR,
     BadBermudan,
+    BermudanSwaption,
     _time_grid,
+    coterminal_bonds,
 )
 from .curve import DiscountCurve
-from .g2 import G2, _two_factor
+from .daycount import Basis, year_fraction
+from .g2 import G2, _by_conditioning, _by_plane, _two_factor
+from .hullwhite import CouponBondOption
 
 __all__ = [
+    "G2BermudanValue",
+    "G2ExerciseStep",
     "G2Tree",
     "build_g2_tree",
+    "g2_bermudan_swaption",
+    "g2_coterminal_europeans",
 ]
 
 #: A branch: the centre node it is built around and the probabilities of the
@@ -435,3 +444,208 @@ def build_g2_tree(
     """
     _two_factor(model, "build_g2_tree")
     return _build(curve, model, times, steps_per_year).tree
+
+
+@dataclass(frozen=True, slots=True)
+class G2ExerciseStep:
+    """One exercise date under G2++, and how much of the tree took it.
+
+    There is no single exercise boundary to report, as there is on the
+    one-factor tree: with two factors the boundary is a curve in the plane.
+
+    Attributes:
+        expiry: The business day the right may be taken, after any roll.
+        time: Its year fraction from the valuation date.
+        step: Index into the tree's ``times``.
+        european: The co-terminal European expiring here, from
+            :func:`~tenor.g2.g2_swaption`'s integrals.
+        exercised: Fraction of this date's state-price mass that exercises,
+            counted with paths that already exercised earlier, as on the
+            one-factor tree.
+    """
+
+    expiry: date
+    time: float
+    step: int
+    european: float
+    exercised: float
+
+
+@dataclass(frozen=True, slots=True)
+class G2BermudanValue:
+    """A Bermudan priced under G2++, with the Europeans it has to beat.
+
+    Attributes:
+        price: Value per unit notional.
+        steps: One entry per exercise date, in date order.
+        tree: The tree it was priced on.
+    """
+
+    price: float
+    steps: tuple[G2ExerciseStep, ...]
+    tree: G2Tree
+
+    @property
+    def europeans(self) -> tuple[float, ...]:
+        """The co-terminal European prices, in date order."""
+        return tuple(step.european for step in self.steps)
+
+    @property
+    def best_european(self) -> float:
+        """The most valuable single-date right inside this instrument."""
+        return max(self.europeans)
+
+    @property
+    def switch_value(self) -> float:
+        """What the exercise dates beyond the best single one are worth.
+
+        Non-negative for the instrument; a negative number is a discretisation
+        error larger than the optionality, and a reason to refine the grid.
+        """
+        return self.price - self.best_european
+
+
+def _european(curve: DiscountCurve, model: G2, bond: CouponBondOption) -> float:
+    """The conditional integral where it applies, the plane integral otherwise."""
+    conditioned = _by_conditioning(curve, model, bond)
+    return _by_plane(curve, model, bond) if conditioned is None else conditioned
+
+
+def g2_coterminal_europeans(
+    curve: DiscountCurve,
+    model: G2,
+    option: BermudanSwaption,
+    reference: date,
+    basis: Basis = Basis.ACT_365F,
+) -> tuple[float, ...]:
+    """Price each co-terminal European under G2++, in exercise-date order.
+
+    The same flows the tree exercises into, from
+    :func:`~tenor.bermudan.coterminal_bonds`, priced by the integrals behind
+    :func:`~tenor.g2.g2_swaption`.
+
+    Raises:
+        BadModel: If ``model`` is not a :class:`~tenor.g2.G2`.
+    """
+    _two_factor(model, "g2_coterminal_europeans")
+    return tuple(
+        _european(curve, model, bond)
+        for bond in coterminal_bonds(option, reference, basis)
+    )
+
+
+def g2_bermudan_swaption(
+    curve: DiscountCurve,
+    model: G2,
+    option: BermudanSwaption,
+    reference: date,
+    *,
+    basis: Basis = Basis.ACT_365F,
+    steps_per_year: int = 24,
+) -> G2BermudanValue:
+    """Price a Bermudan swaption by backward induction on a G2++ tree.
+
+    Args:
+        curve: The initial curve, which the tree is fitted to.
+        model: The five G2++ parameters, the same ones the Europeans use.
+        option: The instrument, exactly as the one-factor pricer takes it.
+        reference: Valuation date; times are measured from here.
+        basis: Day count for turning dates into times.
+        steps_per_year: Step density between exercise dates. Lower than the
+            one-factor default because each step costs the product of two
+            widths rather than one.
+
+    Raises:
+        BadModel: If ``model`` is not a :class:`~tenor.g2.G2`.
+        BadBermudan: If the first exercise date is not after ``reference``, if
+            an exercise date is not a fixed-leg boundary, or if the grid cannot
+            carry one spacing per factor.
+    """
+    _two_factor(model, "g2_bermudan_swaption")
+    if option.expiries[0] <= reference:
+        raise BadBermudan(
+            f"{option.name} may first be exercised on "
+            f"{option.expiries[0].isoformat()}, on or before the valuation date "
+            f"{reference.isoformat()}; that is a decision, not a value"
+        )
+    schedule = option.schedule()
+    resolved = option.resolve(schedule)
+    expiries = tuple(start for _, start in resolved)
+    times = tuple(year_fraction(reference, start, basis) for start in expiries)
+    lattice = _build(curve, model, times, steps_per_year)
+    tree = lattice.tree
+    bonds = coterminal_bonds(option, reference, basis)
+    europeans = tuple(_european(curve, model, bond) for bond in bonds)
+    exercise_steps = tuple(tree.times.index(time) for time in times)
+    sign = option.payoff.sign
+    dx, dy = tree.spacing_x, tree.spacing_y
+
+    last = exercise_steps[-1]
+    values = [
+        [0.0] * (tree.upper_y[last] - tree.lower_y[last] + 1)
+        for _ in range(tree.upper_x[last] - tree.lower_x[last] + 1)
+    ]
+    exercised = [0.0] * len(times)
+    for position in range(len(times) - 1, -1, -1):
+        step = exercise_steps[position]
+        now = tree.times[step]
+        lx, hx = tree.lower_x[step], tree.upper_x[step]
+        ly, hy = tree.lower_y[step], tree.upper_y[step]
+        # P(t, T) = A exp(-Bx x - By y): the two exponentials are separable, so
+        # each is tabulated once per flow along its own axis.
+        flows = bonds[position].flows
+        scale = [
+            flow.amount * model.bond_price(curve, now, flow.time, 0.0, 0.0) for flow in flows
+        ]
+        loads_x = [model.b_factor(model.a, flow.time - now) * dx for flow in flows]
+        loads_y = [model.b_factor(model.b, flow.time - now) * dy for flow in flows]
+        along_x = [[math.exp(-load * node) for node in range(lx, hx + 1)] for load in loads_x]
+        along_y = [[math.exp(-load * node) for node in range(ly, hy + 1)] for load in loads_y]
+        plane = tree.state_prices[step]
+        taken = 0.0
+        for i in range(hx - lx + 1):
+            row = values[i]
+            for j in range(hy - ly + 1):
+                bond = math.fsum(
+                    weight * ex[i] * ey[j]
+                    for weight, ex, ey in zip(scale, along_x, along_y, strict=True)
+                )
+                gain = sign * (1.0 - bond)
+                if row[j] < gain:
+                    row[j] = gain
+                    taken += plane[i][j]
+        total = math.fsum(math.fsum(line) for line in plane)
+        exercised[position] = taken / total if total > 0.0 else 0.0
+        previous = exercise_steps[position - 1] if position > 0 else 0
+        for index in range(step - 1, previous - 1, -1):
+            length = lattice.lengths[index]
+            theta = tree.shift[index]
+            lx, hx = tree.lower_x[index], tree.upper_x[index]
+            ly, hy = tree.lower_y[index], tree.upper_y[index]
+            base_x, base_y = tree.lower_x[index + 1], tree.lower_y[index + 1]
+            rolled = [[0.0] * (hy - ly + 1) for _ in range(hx - lx + 1)]
+            for i in range(hx - lx + 1):
+                node_x = lx + i
+                centre_x = lattice.first.branch(length, node_x)[0] - base_x
+                for j in range(hy - ly + 1):
+                    node_y = ly + j
+                    centre_y = lattice.second.branch(length, node_y)[0] - base_y
+                    cells, _ = lattice.cells[(length, node_x, node_y)]
+                    expected = 0.0
+                    for off_x, off_y, probability in cells:
+                        expected += probability * values[centre_x + off_x][centre_y + off_y]
+                    rate = theta + node_x * dx + node_y * dy
+                    rolled[i][j] = math.exp(-rate * length) * expected
+            values = rolled
+    return G2BermudanValue(
+        price=values[0][0],
+        steps=tuple(
+            G2ExerciseStep(
+                expiry=expiry, time=time, step=step, european=european, exercised=share
+            )
+            for expiry, time, step, european, share in zip(
+                expiries, times, exercise_steps, europeans, exercised, strict=True
+            )
+        ),
+        tree=tree,
+    )

@@ -151,8 +151,12 @@ from .g2 import (
     zero_rate_correlation,
 )
 from .g2tree import (
+    G2BermudanValue,
+    G2ExerciseStep,
     G2Tree,
     build_g2_tree,
+    g2_bermudan_swaption,
+    g2_coterminal_europeans,
 )
 from .holidays import (
     FEDERAL_RESERVE_FIRST_YEAR,
@@ -470,6 +474,8 @@ __all__ = [
     "Frequency",
     "Future",
     "FxForward",
+    "G2BermudanValue",
+    "G2ExerciseStep",
     "G2Swaption",
     "G2Tree",
     "HazardPillar",
@@ -613,6 +619,8 @@ __all__ = [
     "forward_settlement_rate",
     "forward_spread",
     "futures_dv01",
+    "g2_bermudan_swaption",
+    "g2_coterminal_europeans",
     "g2_swaption",
     "generate",
     "ho_lee_convexity",
