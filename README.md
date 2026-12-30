@@ -2065,8 +2065,11 @@ value.tree.shortfall_mass  # 0.0042 -- share of a step's mass the coupling fell 
 ```
 
 A `G2` with either volatility at zero is a Hull-White model, and the tree then
-reproduces `bermudan_swaption` to rounding: the surviving axis is the one-factor
-tree. A single exercise date is checked against `tenor.g2`'s European integrals,
+reproduces `bermudan_swaption` to rounding wherever the axis cap lies beyond the
+mass the tree carries, which for a slow factor it does by many deviations. A
+fast factor at a coarse mesh is the exception: at `a = 0.5` the two trees part by
+3.7e-04 relative at 12 steps a year, 8.4e-06 at 24 and 1.1e-09 at 48, while both
+stay inside the band the closed-form European sets. A single exercise date is checked against `tenor.g2`'s European integrals,
 which share no code with the tree, and equal speeds against the one-factor tree
 at the effective volatility.
 
