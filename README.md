@@ -2614,10 +2614,8 @@ the gap is closed, so a line cannot outlive the gap it describes. What the
 package refuses on purpose is documented beside the behaviour it protects and
 is not repeated here.
 
-- **Bermudan swaptions are priced on a one-factor tree.** `bermudan_swaption`
-  takes a Hull-White model and refuses a `G2`, so the rates at different
-  exercise dates are as correlated as a single factor makes them, which is
-  more than the second factor of `G2` can allow.
+Nothing is listed at present. The last line, that Bermudan swaptions were
+priced on a one-factor tree only, came out when `g2_bermudan_swaption` arrived.
 
 ## Development
 
