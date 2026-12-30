@@ -10,6 +10,8 @@ reports, and every half-given combination is an error that names its fix.
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from datetime import date
 from pathlib import Path
 
@@ -171,3 +173,25 @@ def test_a_half_given_second_factor_is_an_error_naming_the_fix(
     assert main([*base, *extra]) == 2
     assert message in capsys.readouterr().err
 
+
+def test_the_readme_command_runs_as_written(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two-factor example on the front page, run from the repository root."""
+    root = Path(__file__).resolve().parent.parent
+    text = (root / "README.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```bash\n(.*?)```", text, re.DOTALL)
+    found = [
+        block
+        for block in blocks
+        if block.startswith("tenor bermudan") and "--slow-mean-reversion" in block
+    ]
+    assert len(found) == 1, "the README should show the two-factor command once"
+    words = shlex.split(found[0].replace("\\\n", " "))
+    assert words[0] == "tenor"
+    monkeypatch.chdir(root)
+    payload = run(words[1:], capsys)
+    lattice = payload["lattice"]
+    assert isinstance(lattice, dict)
+    assert "correlation_shortfall" in lattice
+    assert payload["model"]["correlation"] == -0.7  # type: ignore[index]

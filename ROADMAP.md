@@ -2291,3 +2291,28 @@ test, and none of these were yet.
       ceiling transposed
 - [x] The G2++ example's comment lines and the matched comparison's sentences
       recomputed from the library and pinned to the line that renders them
+
+## Phase 52 — The two-factor Bermudan from the command line
+
+Phase 50's pricer could only be reached from Python, and `tenor bermudan` is
+where a Bermudan is looked at without writing code. Measuring the reduction to
+one factor from the command line also found a claim of phase 50 that was too
+broad.
+
+- [x] `tenor bermudan --slow-mean-reversion B --slow-volatility ETA
+      [--correlation RHO]` prices under G2++; the lattice block reports both
+      spacings and caps, the curve error and the correlation shortfall, and the
+      dates carry no boundary column
+- [x] `--steps-per-year` defaults to 48 on the one-factor tree and 24 on the
+      two-factor one; the step counts are checked against each other
+- [x] One of the pair without the other, a correlation with no second factor,
+      `--quadrature` under G2++, a correlation of one and a zero speed are each
+      an error naming the fix, exit status 2
+- [x] The command's price is the library's to 1e-15; a second factor with no
+      volatility gives the one-factor command's price to 1e-13
+- [x] The README's two-factor command is run as written by the suite
+- [x] The eta = 0 reduction is exact only where the axis cap lies beyond the
+      tree's mass. For a fast factor at a coarse mesh it does not: at `a = 0.5`
+      the two trees part by 3.7e-04 relative at 12 steps a year, 8.4e-06 at 24
+      and 1.1e-09 at 48, both inside the closed form's band. The README said
+      "to rounding" without the condition and now states it
