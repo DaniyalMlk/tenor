@@ -25,12 +25,16 @@ from pathlib import Path
 import pytest
 
 from tenor import (
+    G2,
     Basis,
     BermudanSwaption,
     HullWhite,
     bermudan_swaption,
+    coterminal_europeans,
     flat_curve,
+    g2_bermudan_swaption,
 )
+from tenor.solve import brent
 
 ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
@@ -52,6 +56,11 @@ QUOTED = (
     "0.2939542404",  # and at 192, its ceiling
     "0.008325050",  # co-terminal payer on one cap's fit at rho = -0.9
     "0.0196664",  # and at rho = 0.9, the same cap to rounding
+    "0.0001063431",  # one date on the two-factor tree against the integral
+    "0.2545853048",  # G2++ switch share, the band's floor over 16-32 steps
+    "0.2551957241",  # and its ceiling
+    "0.290984263",  # Hull-White on the same best European, floor over 24-192
+    "0.2919544387",  # and ceiling
 )
 
 #: Figures that are floating-point noise and whose digits are therefore not
@@ -80,6 +89,12 @@ BOUNDED = (
     ("G2++ at equal speeds against Hull-White, worst", 1e-12),
     # Seven refits of one cap; the spread is root-finding residue, 7.1e-15.
     ("one cap across seven fits, widest relative spread", 1e-12),
+    # The surviving axis of the two-factor tree is the one-factor tree, built
+    # by the same code on the same grid; the residue is summation order,
+    # 6.7e-16 where measured.
+    ("G2++ with eta = 0, against the Hull-White tree", 1e-12),
+    # An identity of forward induction, 2.2e-16 where measured.
+    ("G2++ grid zeros repriced, worst", 1e-14),
 )
 
 #: Rows whose reference is an identity rather than a published figure, so the
@@ -182,6 +197,10 @@ ROWS = (
     "The switch value as a share of the best co-terminal European",
     "G2++ at equal speeds, against Hull-White's swaption pricer",
     "One cap held fixed across seven correlations, priced on a swaption",
+    "G2++ with one volatility at zero, on the two-factor tree, against the Hull-White tree",
+    "The two-factor tree's grid zeros, repriced",
+    "A one-date Bermudan on the two-factor tree, against the G2++ European integral",
+    "The switch share under G2++, against a Hull-White fitted to the same best European",
 )
 
 
@@ -206,6 +225,43 @@ def test_the_evidence_table_still_has_the_row(row: str) -> None:
     assert row in README.read_text(), f"the evidence table no longer has: {row}"
 
 
+def printed(label: str, worked_output: str) -> float:
+    """The figure the worked example prints beside ``label``."""
+    match = re.search(
+        rf"^    {re.escape(label)}\s+(-?[\d.]+(?:e-?\d+)?)", worked_output, re.MULTILINE
+    )
+    assert match is not None, f"the worked example no longer prints {label!r}"
+    return float(match.group(1))
+
+
+def test_the_switch_share_row_renders_the_printed_bands(worked_output: str) -> None:
+    """The row's percentages are the fractions section 12 prints, rendered.
+
+    The fractions are pinned above as quoted figures, so a moved number fails
+    there. The rendering is a second place it can be wrong -- a transposed
+    floor and ceiling, or the two models' bands swapped -- and the cell is
+    pinned whole, value and order together, so that neither can pass on the
+    strength of the right digits elsewhere on the page.
+    """
+
+    def band(low: str, high: str) -> str:
+        floor = printed(low, worked_output)
+        ceiling = printed(high, worked_output)
+        assert floor < ceiling
+        return f"{100 * floor:.2f} to {100 * ceiling:.2f}%"
+
+    two = band("G2++ switch share, lowest mesh", "G2++ switch share, highest mesh")
+    one = band(
+        "matched Hull-White switch share, lowest mesh",
+        "matched Hull-White switch share, highest mesh",
+    )
+    cell = (
+        "| The switch share under G2++, against a Hull-White fitted to the same best "
+        f"European | {two} against {one} |"
+    )
+    assert cell in README.read_text(), f"the evidence row is not {cell!r}"
+
+
 def test_the_sections_are_numbered_without_a_gap(worked_output: str) -> None:
     """The count the README gives has to be the count the example prints.
 
@@ -220,7 +276,7 @@ def test_the_sections_are_numbered_without_a_gap(worked_output: str) -> None:
     # "eight" appears elsewhere in the README, so it could no longer fail.
     words = {
         1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six",
-        7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven",
+        7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven", 12: "twelve",
     }
     expected = f"all {words[len(numbers)]} sections"
     assert expected in README.read_text(), (
@@ -343,3 +399,55 @@ def test_the_bermudan_percentages_in_the_prose_are_recomputed() -> None:
     # the table rounds them. A table saying 29.3 to 29.4% while the prose says
     # something else is the disagreement this pins.
     assert "29.3 to 29.4% across 24 to 192 steps a year" in text
+
+
+def test_the_two_factor_figures_in_the_prose_are_recomputed() -> None:
+    """The G2++ example's comments and the matched comparison, against the library.
+
+    Like the one-factor percentages above, none of these is printed by the
+    worked example in this form, so each is recomputed here and pinned to the
+    line or sentence that renders it rather than searched for anywhere on the
+    page.
+    """
+    reference = date(2026, 1, 15)
+    curve = flat_curve(reference, date(2046, 1, 15), 0.03, basis=Basis.ACT_365F)
+    option = BermudanSwaption(
+        expiries=tuple(date(year, 1, 15) for year in range(2029, 2036)),
+        maturity=date(2036, 1, 15),
+        strike=0.03,
+    )
+    text = README.read_text()
+    value = g2_bermudan_swaption(
+        curve, G2(a=0.5, sigma=0.008, b=0.05, eta=0.01, rho=-0.7), option, reference
+    )
+    share = value.switch_value / value.best_european
+    best = value.europeans.index(value.best_european)
+    for line in (
+        f"value.price           # {value.price:.6f}",
+        f"value.best_european   # {value.best_european:.6f} -- the "
+        f"{value.steps[best].expiry.year} date, from tenor.g2's integrals",
+        f"value.switch_value    # {value.switch_value:.6f} -- {share:.1%} of the best "
+        "European, not of the price",
+        f"value.tree.shortfall_mass  # {value.tree.shortfall_mass:.4f} -- share of a "
+        "step's mass the coupling fell short on",
+    ):
+        assert line in text, f"the G2++ example does not carry {line!r}"
+
+    sigma = brent(
+        lambda trial: coterminal_europeans(
+            curve, HullWhite(a=0.05, sigma=trial), option, reference
+        )[best]
+        - value.best_european,
+        0.001,
+        0.03,
+    ).value
+    matched = bermudan_swaption(curve, HullWhite(a=0.05, sigma=sigma), option, reference)
+    assert f"{matched.best_european:.6f}" == f"{value.best_european:.6f}"
+    for sentence in (
+        f"prices the {value.steps[best].expiry.year}\nEuropean at G2++'s "
+        f"{value.best_european:.6f} -- {sigma:.4f} --",
+        f"prices the seven dates at {matched.price:.6f}, a switch value of "
+        f"{matched.switch_value:.6f} where G2++ has\n{value.switch_value:.6f}",
+        f"worth {1.0 - value.switch_value / matched.switch_value:.1%} less under two factors",
+    ):
+        assert sentence in text, f"the matched comparison does not say {sentence!r}"

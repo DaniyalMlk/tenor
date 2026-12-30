@@ -2269,3 +2269,25 @@ one factor makes them. It was the last line on the README's known-gaps list.
 - [x] The known-gaps line removed by hand. Its predicate still held: it called
       `bermudan_swaption` and the refusal is still there, because the case is
       priced by a new function rather than by the old one
+
+## Phase 51 — What the second factor does to a Bermudan, measured
+
+Phase 50 priced a Bermudan under G2++ and put no figure on the front page,
+because every figure there is produced by the worked example and pinned by a
+test, and none of these were yet.
+
+- [x] Worked example section 12: section 10's seven-date Bermudan under G2++,
+      with the eta = 0 reduction against section 10's tree, a one-date
+      Bermudan against the two-factor integral (1.06e-4 relative, worst of 16,
+      24 and 32 steps a year), and the grid zeros repriced
+- [x] The switch share under G2++ quoted as a band, 25.46 to 25.52% over 16 to
+      32 steps, never as the default mesh's point
+- [x] A Hull-White volatility fitted so that its best co-terminal European
+      equals G2++'s, and that model's share over the same instrument: 29.10 to
+      29.20% over 24 to 192 steps. Same best date, priced the same, and the
+      other dates worth 12.6% less under two factors at each default mesh
+- [x] Four evidence rows; the switch-share cell is pinned whole against the
+      printed fractions, and fails with the two bands swapped or a floor and
+      ceiling transposed
+- [x] The G2++ example's comment lines and the matched comparison's sentences
+      recomputed from the library and pinned to the line that renders them
