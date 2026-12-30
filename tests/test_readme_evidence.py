@@ -52,6 +52,11 @@ QUOTED = (
     "0.2939542404",  # and at 192, its ceiling
     "0.008325050",  # co-terminal payer on one cap's fit at rho = -0.9
     "0.0196664",  # and at rho = 0.9, the same cap to rounding
+    "0.0001063431",  # one date on the two-factor tree against the integral
+    "0.2545853048",  # G2++ switch share, the band's floor over 16-32 steps
+    "0.2551957241",  # and its ceiling
+    "0.290984263",  # Hull-White on the same best European, floor over 24-192
+    "0.2919544387",  # and ceiling
 )
 
 #: Figures that are floating-point noise and whose digits are therefore not
@@ -80,6 +85,12 @@ BOUNDED = (
     ("G2++ at equal speeds against Hull-White, worst", 1e-12),
     # Seven refits of one cap; the spread is root-finding residue, 7.1e-15.
     ("one cap across seven fits, widest relative spread", 1e-12),
+    # The surviving axis of the two-factor tree is the one-factor tree, built
+    # by the same code on the same grid; the residue is summation order,
+    # 6.7e-16 where measured.
+    ("G2++ with eta = 0, against the Hull-White tree", 1e-12),
+    # An identity of forward induction, 2.2e-16 where measured.
+    ("G2++ grid zeros repriced, worst", 1e-14),
 )
 
 #: Rows whose reference is an identity rather than a published figure, so the
@@ -182,6 +193,10 @@ ROWS = (
     "The switch value as a share of the best co-terminal European",
     "G2++ at equal speeds, against Hull-White's swaption pricer",
     "One cap held fixed across seven correlations, priced on a swaption",
+    "G2++ with one volatility at zero, on the two-factor tree, against the Hull-White tree",
+    "The two-factor tree's grid zeros, repriced",
+    "A one-date Bermudan on the two-factor tree, against the G2++ European integral",
+    "The switch share under G2++, against a Hull-White fitted to the same best European",
 )
 
 
@@ -204,6 +219,43 @@ def test_the_evidence_table_still_has_the_row(row: str) -> None:
     it.
     """
     assert row in README.read_text(), f"the evidence table no longer has: {row}"
+
+
+def printed(label: str, worked_output: str) -> float:
+    """The figure the worked example prints beside ``label``."""
+    match = re.search(
+        rf"^    {re.escape(label)}\s+(-?[\d.]+(?:e-?\d+)?)", worked_output, re.MULTILINE
+    )
+    assert match is not None, f"the worked example no longer prints {label!r}"
+    return float(match.group(1))
+
+
+def test_the_switch_share_row_renders_the_printed_bands(worked_output: str) -> None:
+    """The row's percentages are the fractions section 12 prints, rendered.
+
+    The fractions are pinned above as quoted figures, so a moved number fails
+    there. The rendering is a second place it can be wrong -- a transposed
+    floor and ceiling, or the two models' bands swapped -- and the cell is
+    pinned whole, value and order together, so that neither can pass on the
+    strength of the right digits elsewhere on the page.
+    """
+
+    def band(low: str, high: str) -> str:
+        floor = printed(low, worked_output)
+        ceiling = printed(high, worked_output)
+        assert floor < ceiling
+        return f"{100 * floor:.2f} to {100 * ceiling:.2f}%"
+
+    two = band("G2++ switch share, lowest mesh", "G2++ switch share, highest mesh")
+    one = band(
+        "matched Hull-White switch share, lowest mesh",
+        "matched Hull-White switch share, highest mesh",
+    )
+    cell = (
+        "| The switch share under G2++, against a Hull-White fitted to the same best "
+        f"European | {two} against {one} |"
+    )
+    assert cell in README.read_text(), f"the evidence row is not {cell!r}"
 
 
 def test_the_sections_are_numbered_without_a_gap(worked_output: str) -> None:

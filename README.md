@@ -54,6 +54,10 @@ moves:
 | The switch value as a share of the best co-terminal European | 29.3 to 29.4% across 24 to 192 steps a year |
 | G2++ at equal speeds, against Hull-White's swaption pricer, spot-start and mid-curve | inside 1e-12 relative, worst of twelve |
 | One cap held fixed across seven correlations, priced on a swaption | cap inside 1e-12; payer swaption 0.008325 to 0.01967, rising |
+| G2++ with one volatility at zero, on the two-factor tree, against the Hull-White tree | inside 1e-12 relative, seven dates |
+| The two-factor tree's grid zeros, repriced | inside 1e-14 |
+| A one-date Bermudan on the two-factor tree, against the G2++ European integral | 1.06e-4 relative, worst of three meshes |
+| The switch share under G2++, against a Hull-White fitted to the same best European | 25.46 to 25.52% against 29.10 to 29.20% |
 
 The two spread rows are the ones worth looking at twice. A spread measured
 against the curve a bond was priced on has to be *zero*, and "a plausibly small
